@@ -1,3 +1,4 @@
+export 'src/binary.dart' show signConfig;
 export 'src/client.dart';
 export 'src/conditions.dart' show Attributes;
 export 'src/config.dart';

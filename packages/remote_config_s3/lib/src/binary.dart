@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:pinenacl/ed25519.dart'
+    show SigningKey, SignedMessage, VerifyKey, Signature;
 import 'package:msgpack_codec/msgpack_codec.dart';
 
 const _header = [0x52, 0x43, 0x46, 1];
@@ -45,4 +47,34 @@ bool _matches(Uint8List bytes, List<int> prefix) {
   }
 
   return true;
+}
+
+const _signedHeader = [0x52, 0x43, 0x53, 1];
+
+Uint8List signConfig(Uint8List bytes, Uint8List seed) {
+  final key = SigningKey.fromSeed(seed);
+  final signed = key.sign(bytes);
+
+  return Uint8List.fromList([..._signedHeader, ...signed]);
+}
+
+Uint8List verifyConfig(Uint8List bytes, Uint8List? publicKey) {
+  if (publicKey == null) return bytes;
+
+  if (bytes.length <= _signedHeader.length + Signature.signatureLength ||
+      !_matches(bytes, _signedHeader)) {
+    throw const FormatException('Expected an Ed25519 signed config');
+  }
+
+  final signed = SignedMessage.fromList(
+    signedMessage: Uint8List.sublistView(bytes, _signedHeader.length),
+  );
+
+  try {
+    VerifyKey(publicKey).verifySignedMessage(signedMessage: signed);
+  } on Exception {
+    throw const FormatException('Invalid config signature');
+  }
+
+  return Uint8List.fromList(signed.message);
 }

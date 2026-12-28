@@ -301,6 +301,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "7.1.0"
+  pinenacl:
+    dependency: transitive
+    description:
+      name: pinenacl
+      sha256: "75c313c8887b91e993e055740c865a25486db38e701aef9887a752a1ea2a19af"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.7.0"
   plugin_platform_interface:
     dependency: transitive
     description:

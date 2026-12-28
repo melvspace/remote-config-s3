@@ -16,15 +16,18 @@ typedef _Update = ({ConfigSnapshot? config, Attributes values});
 final class RemoteConfig {
   RemoteConfig({
     this.url,
+    Uint8List? publicKey,
     Attributes defaults = const {},
     Attributes attributes = const {},
     this.maxDownloadBytes = 8 * 1024 * 1024,
     this.timeout = const Duration(seconds: 15),
     http.Client? client,
   }) : _client = client,
+       _publicKey = publicKey == null ? null : Uint8List.fromList(publicKey),
        _defaults = Map.unmodifiable(defaults),
        _attributes = _copyAttributes(attributes);
 
+  final Uint8List? _publicKey;
   final _updates = StreamController<_Update>.broadcast();
   Timer? _timer;
   Uint8List? _activeBytes;
@@ -245,7 +248,7 @@ final class RemoteConfig {
 
   void _stage(Uint8List bytes, {Uri? uri, String? etag}) {
     final copy = Uint8List.fromList(bytes);
-    _pending = ConfigSnapshot.decode(copy);
+    _pending = ConfigSnapshot.decode(copy, publicKey: _publicKey);
     _pendingBytes = copy;
     _etagUrl = uri;
     _etag = etag;

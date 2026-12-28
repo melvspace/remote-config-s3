@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:pinenacl/ed25519.dart' show SigningKey;
 import 'package:remote_config_s3/remote_config_s3.dart';
 import 'package:test/test.dart';
 
@@ -36,6 +37,24 @@ Uint8List sample({Object? condition, String title = 'Hello'}) => compileConfig(
 );
 
 void main() {
+  test(
+    'signed configs require a pinned public key and reject tampering',
+    () async {
+      final seed = Uint8List(32);
+      final publicKey = Uint8List.fromList(SigningKey.fromSeed(seed).verifyKey);
+      final config = RemoteConfig(publicKey: publicKey);
+      final signed = signConfig(sample(), seed);
+
+      await config.fetchAndActivate(source: ConfigSource.loader(() => signed));
+      expect(config.getString('title'), 'Hello');
+      expect(() => config.loadBytes(sample()), throwsFormatException);
+      signed.last ^= 1;
+      expect(() => config.stageBytes(signed), throwsFormatException);
+      expect(config.hasPendingChanges, isFalse);
+      expect(config.getString('title'), 'Hello');
+    },
+  );
+
   test('clock changes notify subscribers without fetching or reactivating', () {
     fakeAsync((time) {
       final config = RemoteConfig();

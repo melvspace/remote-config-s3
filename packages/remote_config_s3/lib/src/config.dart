@@ -133,8 +133,8 @@ final class ConfigSnapshot {
   final Map<String, Predicate> _conditions;
   final Map<String, _Parameter> _parameters;
 
-  factory ConfigSnapshot.decode(Uint8List bytes) =>
-      ConfigSnapshot._parse(decodeBinary(bytes));
+  factory ConfigSnapshot.decode(Uint8List bytes, {Uint8List? publicKey}) =>
+      ConfigSnapshot._parse(decodeBinary(verifyConfig(bytes, publicKey)));
 
   factory ConfigSnapshot._parse(Object? source) {
     final data = mapping(source, 'config');

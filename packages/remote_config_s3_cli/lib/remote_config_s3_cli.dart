@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:args/args.dart';
+import 'package:pinenacl/ed25519.dart' show SigningKey;
 import 'package:remote_config_s3/remote_config_s3.dart';
 import 'package:yaml/yaml.dart';
 import 'package:yaml_edit/yaml_edit.dart';
@@ -18,10 +19,12 @@ rc <command> [options]
   unset KEY [NAME]                  Remove the base or one named override
   remove parameter|condition|experiment NAME
   validate                          Check schema and environment
-  compile                           Write the binary locally
+  compile [--sign-key FILE]         Write an optionally signed binary
+  public-key --sign-key FILE        Print the base64 verification key
   evaluate [ATTRIBUTES]             Print resolved values as JSON
 
 Values and attributes use YAML syntax. Types are bool, int, double, string, object, array, json.
+Signing keys are files containing a base64-encoded 32-byte Ed25519 seed.
 Quote strings inside YAML if they look like numbers or booleans.
 ''';
 
@@ -30,6 +33,7 @@ void run(List<String> arguments, {void Function(String) write = print}) {
     ..addOption('schema', defaultsTo: 'schema.yaml')
     ..addOption('env', defaultsTo: 'values.yaml')
     ..addOption('out', defaultsTo: 'config.bin')
+    ..addOption('sign-key')
     ..addFlag(
       'help',
       abbr: 'h',
@@ -49,6 +53,40 @@ void run(List<String> arguments, {void Function(String) write = print}) {
   final schema = File(args.option('schema')!);
   final env = File(args.option('env')!);
   final output = File(args.option('out')!);
+  final keyPath = args.option('sign-key');
+
+  if (keyPath != null && !{'compile', 'public-key'}.contains(words.first)) {
+    throw const FormatException('--sign-key requires compile or public-key');
+  }
+
+  Uint8List? seed;
+
+  if (keyPath != null) {
+    final key = File(keyPath);
+
+    if (_canonicalPath(output) == _canonicalPath(key)) {
+      throw const FormatException('Output would replace the signing key');
+    }
+
+    try {
+      seed = base64Decode(key.readAsStringSync().trim());
+    } on FormatException {
+      throw const FormatException('Expected a base64 signing seed');
+    }
+
+    if (seed.length != 32) {
+      throw const FormatException('Expected a 32-byte seed');
+    }
+  }
+
+  if (words.first == 'public-key') {
+    if (seed == null) throw const FormatException('Missing --sign-key');
+
+    write(base64Encode(SigningKey.fromSeed(seed).verifyKey));
+
+    return;
+  }
+
   final paths = [schema, env, output].map(_canonicalPath).toSet();
 
   if (paths.length != 3) {
@@ -117,6 +155,7 @@ values:
       env,
       output,
       write,
+      seed,
     );
   } finally {
     for (final lock in locks.reversed) {
@@ -131,6 +170,7 @@ void _execute(
   File env,
   File output,
   void Function(String) write,
+  Uint8List? seed,
 ) {
   final spec = YamlEditor(schema.readAsStringSync());
   final values = YamlEditor(env.readAsStringSync());
@@ -150,7 +190,8 @@ void _execute(
       compile();
       write('Valid');
     case ['compile']:
-      final bytes = compile();
+      final compiled = compile();
+      final bytes = seed == null ? compiled : signConfig(compiled, seed);
       _write(output, bytes);
       write('${output.path} (${bytes.length} bytes)');
     case ['evaluate'] || ['evaluate', _]:

@@ -34,6 +34,30 @@ void main() {
 
   tearDown(() => dir.deleteSync(recursive: true));
 
+  test('signs experiments and structured overrides for a pinned client', () {
+    cli(['define', 'menu', 'object', '{tabs: [home]}']);
+    cli(['experiment', 'nav', '{field: user.id, variants: {a: 0, b: 1}}']);
+    cli(['condition', 'betaNav', '{experiment: nav, variant: b}']);
+    cli(['override', 'menu', 'betaNav', '{tabs: [home, news]}']);
+    final key = File('${dir.path}/seed');
+    key.writeAsStringSync(base64Encode(List.filled(32, 1)));
+    late String publicKey;
+    run(
+      ['public-key', '--sign-key', key.path],
+      write: (value) => publicKey = value,
+    );
+    cli(['compile', '--sign-key', key.path]);
+    final config = RemoteConfig(
+      publicKey: base64Decode(publicKey),
+      attributes: {
+        'user': {'id': '123'},
+      },
+    )..loadBytes(output.readAsBytesSync());
+    expect(config.variant('nav'), 'b');
+    expect(config.getObject('menu')?['tabs'], ['home', 'news']);
+    expect(() => cli(['remove', 'experiment', 'nav']), throwsFormatException);
+  });
+
   test('concurrent commands retain both edits', () async {
     final library = await Isolate.resolvePackageUri(
       Uri.parse('package:remote_config_s3_cli/remote_config_s3_cli.dart'),

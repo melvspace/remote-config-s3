@@ -7,6 +7,7 @@ executables:
   rc: rc
 dependencies:
   args: ^2.7.0
+  pinenacl: ^0.7.0
   yaml: ^3.1.3
   yaml_edit: ^2.2.4
   remote_config_s3: ^0.1.0
