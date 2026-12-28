@@ -2,3 +2,4 @@
 build/
 coverage/
 .flutter-plugins-dependencies
+*.rc.lock

@@ -53,17 +53,41 @@ Predicate condition(String name, Object? source) {
     throw FormatException('$name requires a field and one operator');
   }
 
+  final path = field.split('.');
+
+  Object? read(Attributes attributes) {
+    if (!attributes.containsKey(path.first)) return attributes[field];
+
+    Object? value = attributes;
+
+    for (final segment in path) {
+      if (value is Map) {
+        value = value[segment];
+      } else if (value is List) {
+        final index = int.tryParse(segment, radix: 10);
+
+        if (index == null || index < 0 || index >= value.length) return null;
+
+        value = value[index];
+      } else {
+        return null;
+      }
+    }
+
+    return value;
+  }
+
   final op = node.keys.firstWhere((key) => key != 'field');
   final target = node[op];
 
   switch (op) {
     case 'eq' when scalar(target):
-      return (attrs) => attrs[field] == target;
+      return (attrs) => read(attrs) == target;
     case 'in' when target is List && target.isNotEmpty && target.every(scalar):
-      return (attrs) => target.contains(attrs[field]);
+      return (attrs) => target.contains(read(attrs));
     case 'rollout' when target is num && target >= 0 && target <= 100:
       return (attrs) {
-        final id = attrs[field];
+        final id = read(attrs);
 
         if (id is! String || id.isEmpty) return false;
 
@@ -74,7 +98,7 @@ Predicate condition(String name, Object? source) {
       };
     case 'gt' || 'gte' || 'lt' || 'lte' when target is num && target.isFinite:
       return (attrs) {
-        final value = attrs[field];
+        final value = read(attrs);
 
         return value is num &&
             value.isFinite &&
@@ -90,7 +114,7 @@ Predicate condition(String name, Object? source) {
       final comparison = op.substring(7).toLowerCase();
 
       return (attrs) {
-        final value = attrs[field];
+        final value = read(attrs);
 
         if (value is! String) return false;
 

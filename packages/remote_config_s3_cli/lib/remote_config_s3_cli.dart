@@ -24,7 +24,7 @@ Values and attributes use YAML syntax. Types are bool, int, double, string.
 Quote strings inside YAML if they look like numbers or booleans.
 ''';
 
-void run(List<String> arguments) {
+void run(List<String> arguments, {void Function(String) write = print}) {
   final parser = ArgParser()
     ..addOption('schema', defaultsTo: 'schema.yaml')
     ..addOption('env', defaultsTo: 'values.yaml')
@@ -40,7 +40,7 @@ void run(List<String> arguments) {
   final words = args.rest;
 
   if (args.flag('help') || words.isEmpty) {
-    stdout.writeln('$_usage\n${parser.usage}');
+    write('$_usage\n${parser.usage}');
 
     return;
   }
@@ -88,6 +88,48 @@ values:
     return;
   }
 
+  final locks = <RandomAccessFile>[];
+
+  try {
+    if (const {
+      'define',
+      'condition',
+      'override',
+      'set',
+      'unset',
+      'remove',
+    }.contains(words.first)) {
+      // Atomic replacement changes the inode. Lock stable siblings in path order.
+      final paths = [schema, env].map(_canonicalPath).toList()..sort();
+
+      for (final path in paths) {
+        final lock = File('$path.rc.lock').openSync(mode: FileMode.append);
+        locks.add(lock);
+        lock.lockSync(FileLock.blockingExclusive);
+      }
+    }
+
+    _execute(
+      words,
+      schema,
+      env,
+      output,
+      write,
+    );
+  } finally {
+    for (final lock in locks.reversed) {
+      lock.closeSync();
+    }
+  }
+}
+
+void _execute(
+  List<String> words,
+  File schema,
+  File env,
+  File output,
+  void Function(String) write,
+) {
   final spec = YamlEditor(schema.readAsStringSync());
   final values = YamlEditor(env.readAsStringSync());
 
@@ -104,11 +146,11 @@ values:
   switch (words) {
     case ['validate']:
       compile();
-      stdout.writeln('Valid');
+      write('Valid');
     case ['compile']:
       final bytes = compile();
       _write(output, bytes);
-      stdout.writeln('${output.path} (${bytes.length} bytes)');
+      write('${output.path} (${bytes.length} bytes)');
     case ['evaluate'] || ['evaluate', _]:
       final raw = words.length == 2 ? loadYaml(words.last) : {};
 
@@ -119,7 +161,7 @@ values:
       }
 
       final config = ConfigSnapshot.decode(compile());
-      stdout.writeln(jsonEncode(config.evaluate(Attributes.from(raw))));
+      write(jsonEncode(config.evaluate(Attributes.from(raw))));
     case ['define', final key, final type, ...final rest] when rest.length <= 1:
       spec.update(
         ['parameters', key],

@@ -7,13 +7,13 @@ import 'config_source.dart';
 
 const profiles = {
   'Free': {
-    'plan': 'free',
+    'user': {'plan': 'free'},
     'version': '1.8.0',
     'country': 'US',
     'userId': 'user-42',
   },
   'Pro': {
-    'plan': 'pro',
+    'user': {'plan': 'pro'},
     'version': '2.1.0',
     'country': 'DE',
     'userId': 'user-42',
@@ -70,14 +70,13 @@ class PlaygroundController extends Notifier<PlaygroundState> {
     try {
       final data = jsonDecode(text);
 
-      if (data is! Map<String, dynamic> ||
-          data.values.any((v) => v is! String && v is! num && v is! bool)) {
+      if (data is! Map<String, dynamic> || data.containsValue(null)) {
         throw const FormatException();
       }
 
       _config.setAttributes(Attributes.from(data));
     } on FormatException {
-      error = 'Enter a JSON object with strings, numbers or booleans.';
+      error = 'Enter a JSON object without top-level null values.';
     }
 
     _publish(

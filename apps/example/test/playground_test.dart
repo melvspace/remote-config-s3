@@ -19,6 +19,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('"Welcome to Pro"'), findsOneWidget);
     expect(find.text('100'), findsOneWidget);
+    await tester.enterText(
+      find.byType(TextField),
+      '{"user":{"plan":"pro"},"items":[{"id":"a"}]}',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('100'), findsOneWidget);
     await tester.tap(find.text('Activate'));
     await tester.pumpAndSettle();
     expect(find.text('demo.bin'), findsOneWidget);

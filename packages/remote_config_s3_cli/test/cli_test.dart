@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:remote_config_s3/remote_config_s3.dart';
 import 'package:remote_config_s3_cli/remote_config_s3_cli.dart';
@@ -10,17 +12,17 @@ void main() {
   late File values;
   late File schema;
 
-  void cli(List<String> args) {
-    run([
-      '--schema',
-      schema.path,
-      '--env',
-      values.path,
-      '--out',
-      output.path,
-      ...args,
-    ]);
-  }
+  List<String> arguments(List<String> args) => [
+    '--schema',
+    schema.path,
+    '--env',
+    values.path,
+    '--out',
+    output.path,
+    ...args,
+  ];
+
+  void cli(List<String> args) => run(arguments(args));
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('rc-test-');
@@ -31,6 +33,62 @@ void main() {
   });
 
   tearDown(() => dir.deleteSync(recursive: true));
+
+  test('concurrent commands retain both edits', () async {
+    final library = await Isolate.resolvePackageUri(
+      Uri.parse('package:remote_config_s3_cli/remote_config_s3_cli.dart'),
+    );
+    final entry = library!.resolve('../bin/rc.dart').toFilePath();
+
+    Future<ProcessResult> set(String key, String value) => Process.run(
+      Platform.resolvedExecutable,
+      [
+        entry,
+        ...arguments(['set', key, value]),
+      ],
+    );
+
+    final results = await Future.wait([
+      set('welcome', 'Hi'),
+      set('new_ui', 'true'),
+    ]);
+
+    for (final result in results) {
+      expect(
+        result.exitCode,
+        0,
+        reason: result.stderr.toString(),
+      );
+    }
+
+    cli(['compile']);
+    final snapshot = ConfigSnapshot.decode(output.readAsBytesSync());
+    expect(snapshot.evaluate(), {'welcome': 'Hi', 'new_ui': true});
+  });
+
+  test('evaluate traverses nested YAML before literal dotted keys', () {
+    cli([
+      'condition',
+      'paid',
+      '{all: [{field: user.plan, eq: pro}, {field: items.0.id, eq: a}]}',
+    ]);
+    cli(['override', 'welcome', 'paid', 'Pro']);
+
+    String evaluate(String attributes) {
+      late String result;
+      run(
+        arguments(['evaluate', attributes]),
+        write: (line) => result = line,
+      );
+
+      return jsonDecode(result)['welcome'];
+    }
+
+    expect(evaluate('{user: {plan: pro}, items: [{id: a}]}'), 'Pro');
+    expect(evaluate('{user.plan: pro, items.0.id: a}'), 'Pro');
+    expect(evaluate('{user: {}, user.plan: pro, items.0.id: a}'), 'Hello');
+    expect(evaluate('{user.plan: pro, items: []}'), 'Hello');
+  });
 
   test('rejects output aliases and keeps shared schema links intact', () {
     final alias = Link('${dir.path}/current')..createSync(dir.path);

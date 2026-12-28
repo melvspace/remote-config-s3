@@ -58,6 +58,102 @@ const attrs = {
 };
 
 void main() {
+  test(
+    'all operators use map paths and list indexes with literal fallback',
+    () {
+      final bytes = compileConfig(
+        schema: {
+          'parameters': {
+            'enabled': {'type': 'bool'},
+          },
+        },
+        environment: {
+          'conditions': {
+            'access': {
+              'all': [
+                {'field': 'user.plan', 'eq': 'pro'},
+                {
+                  'field': 'items.0.id',
+                  'in': ['a'],
+                },
+                {'field': 'user.age', 'gte': 18},
+                {'field': 'user.version', 'versionGt': '1.0.0'},
+                {'field': 'user.id', 'rollout': 100},
+              ],
+            },
+          },
+          'values': {
+            'enabled': {
+              'overrides': [
+                {'when': 'access', 'value': true},
+              ],
+            },
+          },
+        },
+      );
+      final config = RemoteConfig()..loadBytes(bytes);
+      const user = {'plan': 'pro', 'age': 18, 'version': '2.0.0', 'id': '123'};
+      const literal = {'user': user, 'items.0.id': 'a'};
+      config.setAttributes(literal);
+      expect(config.getBool('enabled'), isTrue);
+      config.setAttributes({
+        ...literal,
+        'items': [
+          {'id': 'a'},
+        ],
+      });
+      expect(config.getBool('enabled'), isTrue);
+
+      for (final invalid in [
+        [],
+        [null],
+        ['a'],
+        [
+          {'id': 'b'},
+        ],
+        1,
+        {},
+      ]) {
+        config.setAttributes({...literal, 'items': invalid});
+        expect(config.getBool('enabled'), isFalse);
+      }
+    },
+  );
+
+  test('oversized streams retain active and pending configs', () async {
+    final client = MockClient.streaming((request, stream) async {
+      return http.StreamedResponse(
+        Stream.fromIterable([
+          [1, 2],
+          [3, 4],
+        ]),
+        200,
+      );
+    });
+    final config =
+        RemoteConfig(
+            url: url,
+            attributes: attrs,
+            maxDownloadBytes: 3,
+            client: client,
+          )
+          ..loadBytes(build(percent: 0))
+          ..stageBytes(build());
+
+    await expectLater(
+      config.fetchAndActivate(),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('exceeds'),
+        ),
+      ),
+    );
+    expect(config.getInt('count'), 6);
+    expect(config.pendingValues?['count'], 8);
+  });
+
   test('numeric getters respect declared types even for whole doubles', () {
     final config = RemoteConfig()..loadBytes(build());
     expect(config.get<int>('ratio'), isNull);

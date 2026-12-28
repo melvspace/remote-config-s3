@@ -57,7 +57,7 @@ void main() {
     final controller = container.read(playgroundProvider.notifier);
     controller.select(SourceKind.file);
     final loading = controller.fetch('');
-    controller.edit('{"plan":"pro"}');
+    controller.edit('{"user":{"plan":"pro"}}');
     expect(container.read(playgroundProvider).busy, isTrue);
     picked.complete((
       name: 'demo.bin',

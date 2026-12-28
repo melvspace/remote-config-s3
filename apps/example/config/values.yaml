@@ -1,12 +1,12 @@
 conditions:
   pro:
-    field: plan
+    field: user.plan
     eq: pro
   early_access:
     all:
       - {field: version, versionGte: "2.0.0"}
       - any:
-          - {field: plan, eq: pro}
+          - {field: user.plan, eq: pro}
           - {field: userId, rollout: 50}
   launch_offer:
     field: country

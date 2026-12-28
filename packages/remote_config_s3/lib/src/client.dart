@@ -12,6 +12,7 @@ final class RemoteConfig {
     this.url,
     Attributes defaults = const {},
     Attributes attributes = const {},
+    this.maxDownloadBytes = 8 * 1024 * 1024,
     this.timeout = const Duration(seconds: 15),
     http.Client? client,
   }) : _client = client,
@@ -20,6 +21,7 @@ final class RemoteConfig {
 
   final Uri? url;
   final Duration timeout;
+  final int maxDownloadBytes;
   final http.Client? _client;
   final Attributes _defaults;
   Attributes _attributes;
@@ -119,6 +121,7 @@ final class RemoteConfig {
         client,
         uri,
         uri == _etagUrl ? _etag : null,
+        maxBytes: maxDownloadBytes,
       ).timeout(timeout);
 
       if (result == null) return false;
