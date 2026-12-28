@@ -1,0 +1,12 @@
+parameters:
+  hero:
+    type: object
+    default:
+      title: Your workspace
+      subtitle: Pick up where you left off.
+  shortcuts:
+    type: array
+    default: [Recent, Favorites, Shared]
+  offer_live:
+    type: bool
+    default: false

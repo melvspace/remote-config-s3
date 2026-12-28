@@ -6,6 +6,8 @@ dependencies:
   flutter:
     sdk: flutter
   file_picker: ^13.6.3
+  shared_preferences: ^2.5.5
+  clock: ^1.1.2
   flutter_riverpod: ^3.5.0
   remote_config_s3:
     path: ../../packages/remote_config_s3
@@ -16,3 +18,5 @@ flutter:
   uses-material-design: true
   assets:
     - config/demo.bin
+    - config/showcase.bin
+    - config/showcase.pub
