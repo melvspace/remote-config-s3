@@ -58,6 +58,81 @@ const attrs = {
 };
 
 void main() {
+  test('active and staged values share a stable nested attribute snapshot', () {
+    final bytes = compileConfig(
+      schema: {
+        'parameters': {
+          'enabled': {'type': 'bool', 'default': false},
+        },
+      },
+      environment: {
+        'conditions': {
+          'paid': {'field': 'users.0.plan', 'eq': 'pro'},
+        },
+        'values': {
+          'enabled': {
+            'overrides': [
+              {'when': 'paid', 'value': true},
+            ],
+          },
+        },
+      },
+    );
+    final user = {'plan': 'free'};
+    final users = [user];
+    final attributes = {'users': users};
+    final config = RemoteConfig(attributes: attributes)
+      ..loadBytes(bytes)
+      ..stageBytes(bytes);
+
+    user['plan'] = 'pro';
+    expect(config.getBool('enabled'), isFalse);
+    expect(config.pendingValues?['enabled'], isFalse);
+    config.setAttributes(attributes);
+    users.clear();
+    expect(config.getBool('enabled'), isTrue);
+    expect(config.pendingValues?['enabled'], isTrue);
+    config.activate();
+    expect(config.getBool('enabled'), isTrue);
+  });
+
+  test('timeout aborts only the stalled request and permits retry', () async {
+    final canceled = Completer<void>();
+    final stalled = StreamController<List<int>>(onCancel: canceled.complete);
+    addTearDown(stalled.close);
+    var requests = 0;
+    late Future<void> aborted;
+    final client = MockClient.streaming((request, stream) async {
+      if (requests++ == 0) {
+        aborted = (request as http.AbortableRequest).abortTrigger!;
+
+        return http.StreamedResponse(stalled.stream, 200);
+      }
+
+      return http.StreamedResponse(Stream.value(build()), 200);
+    });
+    final config =
+        RemoteConfig(
+            url: url,
+            attributes: attrs,
+            client: client,
+            timeout: const Duration(milliseconds: 100),
+          )
+          ..loadBytes(build(percent: 0))
+          ..stageBytes(build());
+
+    await expectLater(
+      config.fetchAndActivate(),
+      throwsA(isA<TimeoutException>()),
+    );
+    await aborted;
+    await canceled.future;
+    expect(config.getInt('count'), 6);
+    expect(config.pendingValues?['count'], 8);
+    expect(await config.fetchAndActivate(), isTrue);
+    expect(config.getInt('count'), 8);
+  });
+
   test(
     'all operators use map paths and list indexes with literal fallback',
     () {

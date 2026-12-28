@@ -17,7 +17,7 @@ final class RemoteConfig {
     http.Client? client,
   }) : _client = client,
        _defaults = Map.unmodifiable(defaults),
-       _attributes = Map.unmodifiable(attributes);
+       _attributes = _copyAttributes(attributes);
 
   final Uri? url;
   final Duration timeout;
@@ -46,7 +46,7 @@ final class RemoteConfig {
   }
 
   void setAttributes(Attributes attributes) {
-    _attributes = Map.unmodifiable(attributes);
+    _attributes = _copyAttributes(attributes);
     _values = _active?.evaluate(_attributes) ?? const {};
   }
 
@@ -122,7 +122,8 @@ final class RemoteConfig {
         uri,
         uri == _etagUrl ? _etag : null,
         maxBytes: maxDownloadBytes,
-      ).timeout(timeout);
+        timeout: timeout,
+      );
 
       if (result == null) return false;
 
@@ -180,4 +181,14 @@ final class RemoteConfig {
     stageBytes(bytes);
     activate();
   }
+}
+
+Attributes _copyAttributes(Attributes attributes) {
+  Object? copy(Object? value) => switch (value) {
+    Map map => map.map((key, child) => MapEntry(key, copy(child))),
+    List list => list.map(copy).toList(growable: false),
+    _ => value,
+  };
+
+  return attributes.map((key, value) => MapEntry(key, copy(value)!));
 }

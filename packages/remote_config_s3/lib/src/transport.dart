@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -18,37 +19,65 @@ Future<Download?> download(
   Uri url,
   String? etag, {
   required int maxBytes,
-}) async {
-  final request = http.Request('GET', url);
+  Duration timeout = const Duration(seconds: 15),
+}) {
+  final abort = Completer<void>();
+  final request = http.AbortableRequest(
+    'GET',
+    url,
+    abortTrigger: abort.future,
+  );
   request.headers['Accept'] = 'application/octet-stream';
 
   if (etag != null) request.headers['If-None-Match'] = etag;
 
-  final response = await client.send(request);
+  StreamIterator<List<int>>? reader;
 
-  if (response.statusCode != 200) {
-    await response.stream.listen(null).cancel();
+  Future<Download?> receive() async {
+    final response = await client.send(request);
 
-    if (response.statusCode == 304 && etag != null) return null;
+    if (abort.isCompleted || response.statusCode != 200) {
+      await response.stream.listen(null).cancel();
 
-    throw FetchException(response.statusCode);
+      if (abort.isCompleted || response.statusCode == 304 && etag != null) {
+        return null;
+      }
+
+      throw FetchException(response.statusCode);
+    }
+
+    final tooLarge = FormatException('Config exceeds $maxBytes bytes');
+
+    if ((response.contentLength ?? 0) > maxBytes) {
+      await response.stream.listen(null).cancel();
+
+      throw tooLarge;
+    }
+
+    final body = BytesBuilder(copy: false);
+    final chunks = StreamIterator(response.stream);
+    reader = chunks;
+
+    while (await chunks.moveNext()) {
+      if (body.length + chunks.current.length > maxBytes) {
+        await chunks.cancel();
+
+        throw tooLarge;
+      }
+
+      body.add(chunks.current);
+    }
+
+    return (body: body.takeBytes(), etag: response.headers['etag']);
   }
 
-  final tooLarge = FormatException('Config exceeds $maxBytes bytes');
+  return receive().timeout(
+    timeout,
+    onTimeout: () {
+      abort.complete();
+      unawaited(reader?.cancel());
 
-  if ((response.contentLength ?? 0) > maxBytes) {
-    await response.stream.listen(null).cancel();
-
-    throw tooLarge;
-  }
-
-  final body = BytesBuilder(copy: false);
-
-  await for (final chunk in response.stream) {
-    if (body.length + chunk.length > maxBytes) throw tooLarge;
-
-    body.add(chunk);
-  }
-
-  return (body: body.takeBytes(), etag: response.headers['etag']);
+      throw TimeoutException('Config download timed out', timeout);
+    },
+  );
 }
