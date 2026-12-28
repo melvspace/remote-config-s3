@@ -1,0 +1,5 @@
+export 'src/client.dart';
+export 'src/conditions.dart' show Attributes;
+export 'src/config.dart';
+export 'src/transport.dart' show FetchException;
+export 'src/source.dart' show ConfigSource;

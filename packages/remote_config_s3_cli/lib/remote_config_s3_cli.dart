@@ -1,0 +1,234 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:args/args.dart';
+import 'package:remote_config_s3/remote_config_s3.dart';
+import 'package:yaml/yaml.dart';
+import 'package:yaml_edit/yaml_edit.dart';
+
+const _usage = '''
+rc <command> [options]
+  init                              Create starter files, keep existing files
+  define KEY TYPE [DEFAULT]         Create or replace a schema declaration
+  set KEY VALUE                     Set the environment base
+  condition NAME YAML               Create or replace a condition
+  override KEY NAME VALUE           Update in place or append (first match wins)
+  unset KEY [NAME]                  Remove the base or one named override
+  remove parameter|condition NAME   Delete a declaration or condition
+  validate                          Check schema and environment
+  compile                           Write the binary locally
+  evaluate [ATTRIBUTES]             Print resolved values as JSON
+
+Values and attributes use YAML syntax. Types are bool, int, double, string.
+Quote strings inside YAML if they look like numbers or booleans.
+''';
+
+void run(List<String> arguments) {
+  final parser = ArgParser()
+    ..addOption('schema', defaultsTo: 'schema.yaml')
+    ..addOption('env', defaultsTo: 'values.yaml')
+    ..addOption('out', defaultsTo: 'config.bin')
+    ..addFlag(
+      'help',
+      abbr: 'h',
+      negatable: false,
+    );
+  final args = parser.parse(
+    arguments.map((arg) => RegExp(r'^-\d').hasMatch(arg) ? ' $arg' : arg),
+  );
+  final words = args.rest;
+
+  if (args.flag('help') || words.isEmpty) {
+    stdout.writeln('$_usage\n${parser.usage}');
+
+    return;
+  }
+
+  final schema = File(args.option('schema')!);
+  final env = File(args.option('env')!);
+  final output = File(args.option('out')!);
+  final paths = [
+    schema,
+    env,
+    output,
+  ].map((file) => file.absolute.uri.normalizePath()).toSet();
+
+  if (paths.length != 3) {
+    throw const FormatException(
+      'Use distinct schema, environment and output paths',
+    );
+  }
+
+  if (words.first == 'init' && words.length == 1) {
+    final existingSchema = schema.existsSync();
+    _create(schema, '''
+parameters:
+  welcome:
+    type: string
+    default: Hello
+  new_ui:
+    type: bool
+''');
+    _create(
+      env,
+      existingSchema
+          ? 'conditions: {}\nvalues: {}\n'
+          : '''
+conditions:
+  beta:
+    all:
+      - {field: platform, in: [android, ios]}
+      - {field: version, versionGte: "1.2.0"}
+      - {field: userId, rollout: 10}
+values:
+  new_ui:
+    base: false
+    overrides:
+      - {when: beta, value: true}
+''',
+    );
+
+    return;
+  }
+
+  final spec = YamlEditor(schema.readAsStringSync());
+  final values = YamlEditor(env.readAsStringSync());
+
+  Uint8List compile() => compileConfig(
+    schema: loadYaml(spec.toString()),
+    environment: loadYaml(values.toString()),
+  );
+
+  void save(File file, YamlEditor editor) {
+    compile();
+    _write(file, utf8.encode(editor.toString()));
+  }
+
+  switch (words) {
+    case ['validate']:
+      compile();
+      stdout.writeln('Valid');
+    case ['compile']:
+      final bytes = compile();
+      _write(output, bytes);
+      stdout.writeln('${output.path} (${bytes.length} bytes)');
+    case ['evaluate'] || ['evaluate', _]:
+      final raw = words.length == 2 ? loadYaml(words.last) : {};
+
+      if (raw is! Map ||
+          raw.keys.any((key) => key is! String) ||
+          raw.containsValue(null)) {
+        throw const FormatException('Expected an attribute mapping');
+      }
+
+      final config = ConfigSnapshot.decode(compile());
+      stdout.writeln(jsonEncode(config.evaluate(Attributes.from(raw))));
+    case ['define', final key, final type, ...final rest] when rest.length <= 1:
+      spec.update(
+        ['parameters', key],
+        {'type': type, if (rest.isNotEmpty) 'default': loadYaml(rest.single)},
+      );
+      save(schema, spec);
+    case ['condition', final name, final expression]:
+      if (!loadYaml(values.toString()).containsKey('conditions')) {
+        values.update(['conditions'], {});
+      }
+
+      values.update(['conditions', name], loadYaml(expression));
+      save(env, values);
+    case ['set', final key, final value]:
+      _ensureValue(values, key);
+      values.update(['values', key, 'base'], loadYaml(value));
+      save(env, values);
+    case ['override', final key, final name, final value]:
+      _ensureValue(values, key);
+      final path = ['values', key, 'overrides'];
+      final item = values.parseAt(['values', key]).value as Map;
+      final rule = {'when': name, 'value': loadYaml(value)};
+
+      if (!item.containsKey('overrides')) {
+        values.update(path, [rule]);
+      } else {
+        final index = _ruleIndex(item, name);
+
+        if (index < 0) {
+          values.appendToList(path, rule);
+        } else {
+          values.update([...path, index], rule);
+        }
+      }
+
+      save(env, values);
+    case ['unset', final key, final name]:
+      final item = values.parseAt(['values', key]).value as Map;
+      final index = _ruleIndex(item, name);
+
+      if (index < 0) throw FormatException('Missing override $name on $key');
+
+      final rules = item['overrides'] as List;
+
+      if (rules.length == 1 && !item.containsKey('base')) {
+        values.remove(['values', key]);
+      } else {
+        values.remove(['values', key, 'overrides', index]);
+      }
+
+      save(env, values);
+    case ['unset', final key]:
+      final item = values.parseAt(['values', key]).value as Map;
+      final rules = item['overrides'] as List? ?? [];
+
+      if (rules.isEmpty) {
+        values.remove(['values', key]);
+      } else {
+        values.remove(['values', key, 'base']);
+      }
+
+      save(env, values);
+    case ['remove', 'parameter', final key]:
+      spec.remove(['parameters', key]);
+      save(schema, spec);
+    case ['remove', 'condition', final name]:
+      values.remove(['conditions', name]);
+      save(env, values);
+    default:
+      throw const FormatException(
+        'Invalid arguments. Run rc --help for usage.',
+      );
+  }
+}
+
+int _ruleIndex(Map item, String name) {
+  final rules = item['overrides'] as List? ?? [];
+
+  return rules.indexWhere((rule) => rule['when'] == name);
+}
+
+void _ensureValue(YamlEditor editor, String key) {
+  final values = editor.parseAt(['values']).value as Map;
+
+  if (!values.containsKey(key)) {
+    editor.update(['values', key], {});
+  }
+}
+
+void _create(File file, String source) {
+  if (file.existsSync()) return;
+
+  file.createSync(recursive: true, exclusive: true);
+  file.writeAsStringSync(source);
+}
+
+void _write(File file, List<int> bytes) {
+  file.parent.createSync(recursive: true);
+  final temp = file.parent.createTempSync('.rc-');
+
+  try {
+    File('${temp.path}/output')
+      ..writeAsBytesSync(bytes, flush: true)
+      ..renameSync(file.path);
+  } finally {
+    temp.deleteSync(recursive: true);
+  }
+}

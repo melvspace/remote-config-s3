@@ -1,0 +1,7 @@
+name: remote_config_s3_workspace
+publish_to: none
+environment:
+  sdk: ^3.9.0
+workspace:
+  - packages/remote_config_s3
+  - packages/remote_config_s3_cli

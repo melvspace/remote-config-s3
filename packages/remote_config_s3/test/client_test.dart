@@ -1,0 +1,219 @@
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:remote_config_s3/remote_config_s3.dart';
+import 'package:test/test.dart';
+
+final url = Uri.parse('https://example.org/config.bin');
+
+Uint8List build({num percent = 100}) => compileConfig(
+  schema: {
+    'parameters': {
+      'count': {'type': 'int', 'default': 2},
+      'title': {'type': 'string', 'default': 'Welcome'},
+      'ratio': {'type': 'double', 'default': 1},
+      'local': {'type': 'bool'},
+    },
+  },
+  environment: {
+    'conditions': {
+      'beta': {
+        'all': [
+          {
+            'any': [
+              {'field': 'paid', 'eq': true},
+              {'field': 'score', 'gt': 8},
+            ],
+          },
+          {'field': 'version', 'versionGte': '1.2.0'},
+          {
+            'field': 'country',
+            'in': ['FR', 'IT'],
+          },
+          {'field': 'id', 'rollout': percent},
+        ],
+      },
+      'staff': {'field': 'staff', 'eq': true},
+    },
+    'values': {
+      'count': {
+        'base': 4,
+        'overrides': [
+          {'when': 'beta', 'value': 8},
+          {'when': 'staff', 'value': 6},
+        ],
+      },
+    },
+  },
+);
+
+const attrs = {
+  'score': 9,
+  'version': '1.10.0',
+  'country': 'FR',
+  'id': '123',
+  'staff': true,
+};
+
+void main() {
+  test(
+    'local loaders accept byte views without a URL and preserve good data',
+    () async {
+      final config = RemoteConfig(attributes: attrs);
+      final bytes = Uint8List.fromList([0, ...build()]);
+      final asset = ConfigSource.loader(() => ByteData.sublistView(bytes, 1));
+      await config.fetch(source: asset);
+      expect(config.pendingValues?['count'], 8);
+      expect(config.get<int>('count'), isNull);
+      config.activate();
+
+      final invalid = ConfigSource.loader(() => Uint8List(1));
+      await expectLater(config.fetch(source: invalid), throwsFormatException);
+      expect(config.getInt('count'), 8);
+
+      final file = ConfigSource.loader(() async => build(percent: 0));
+      await config.fetchAndActivate(source: file);
+      expect(config.getInt('count'), 6);
+    },
+  );
+
+  test('validators stay scoped to the most recent successful source', () async {
+    final client = MockClient((request) async {
+      expect(request.headers.containsKey('If-None-Match'), isFalse);
+
+      return http.Response.bytes(
+        build(),
+        200,
+        headers: {'etag': 'same'},
+      );
+    });
+    final config = RemoteConfig(url: url, client: client);
+    final other = ConfigSource.url(url.resolve('other.bin'));
+    await config.fetch();
+    await config.fetch(source: other);
+    await config.fetch(source: ConfigSource.loader(() => build()));
+    await config.fetch(source: other);
+  });
+
+  test(
+    'concurrent fetches cannot silently substitute another source',
+    () async {
+      final config = RemoteConfig();
+      final source = ConfigSource.loader(() => build());
+      final first = config.fetch(source: source);
+      expect(config.fetch(source: source), same(first));
+      await expectLater(
+        config.fetch(source: ConfigSource.url(url)),
+        throwsStateError,
+      );
+      await first;
+      expect(config.activate(), isTrue);
+    },
+  );
+
+  test('applies defaults, first match and attribute changes locally', () {
+    final config = RemoteConfig(
+      url: url,
+      defaults: {'count': 1, 'local': true, 'title': 'Hi'},
+      attributes: attrs,
+    );
+
+    expect(config.getInt('count'), 1);
+    config.loadBytes(build());
+    expect(config.getInt('count'), 8);
+    expect(config.getBool('local'), isTrue);
+    expect(config.getString('title'), 'Welcome');
+    expect(config.getDouble('ratio'), 1.0);
+    expect(config.get<String>('count'), isNull);
+    expect(config.get<bool>('unknown'), isNull);
+
+    for (final version in ['bad', '1.2.0-beta.1']) {
+      config.setAttributes({...attrs, 'version': version});
+      expect(config.getInt('count'), 6);
+    }
+
+    config.setAttributes({});
+    expect(config.getInt('count'), 4);
+  });
+
+  test('rollout is stable, monotonic and requires a nonempty ID', () {
+    Set<int> audience(num percent) {
+      final config = ConfigSnapshot.decode(build(percent: percent));
+
+      return {
+        for (var i = 0; i < 100; i++)
+          if (config.evaluate({...attrs, 'id': '$i'})['count'] == 8) i,
+      };
+    }
+
+    expect(audience(0), isEmpty);
+    expect(audience(100), hasLength(100));
+    expect(audience(25), isNotEmpty);
+    expect(audience(25), audience(25));
+    expect(audience(75), containsAll(audience(25)));
+
+    final config = ConfigSnapshot.decode(build());
+    expect(config.evaluate({...attrs, 'id': ''})['count'], 6);
+    expect(() => build(percent: 101), throwsFormatException);
+  });
+
+  test(
+    'coalesces requests and activates a pending snapshot after 304',
+    () async {
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+
+        if (requests == 1) {
+          return http.Response.bytes(build(), 200, headers: {'etag': 'v1'});
+        }
+
+        expect(request.headers['If-None-Match'], 'v1');
+
+        return http.Response('', 304);
+      });
+      final config = RemoteConfig(url: url, client: client);
+
+      await Future.wait([config.fetch(), config.fetch()]);
+      expect(requests, 1);
+      expect(config.hasPendingChanges, isTrue);
+      expect(config.getInt('count'), 0);
+      expect(await config.fetchAndActivate(), isTrue);
+      expect(config.getInt('count'), 4);
+      expect(config.activate(), isFalse);
+      expect(await config.fetchAndActivate(), isFalse);
+    },
+  );
+
+  test('invalid downloads retain active and staged data and ETag', () async {
+    var count = 0;
+    final client = MockClient((request) async {
+      if (count++ == 0) {
+        return http.Response.bytes(build(), 200, headers: {'etag': 'ok'});
+      }
+
+      expect(request.headers['If-None-Match'], 'ok');
+
+      return count == 2
+          ? http.Response(
+              'broken',
+              200,
+              headers: {'etag': 'bad'},
+            )
+          : http.Response('', 503);
+    });
+    final config = RemoteConfig(
+      url: url,
+      client: client,
+      attributes: attrs,
+    )..loadBytes(build(percent: 0));
+
+    await config.fetch();
+    await expectLater(config.fetchAndActivate(), throwsFormatException);
+    await expectLater(config.fetch(), throwsA(isA<FetchException>()));
+    expect(config.getInt('count'), 6);
+    expect(config.activate(), isTrue);
+    expect(config.getInt('count'), 8);
+  });
+}

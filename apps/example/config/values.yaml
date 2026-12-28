@@ -1,0 +1,27 @@
+conditions:
+  pro:
+    field: plan
+    eq: pro
+  early_access:
+    all:
+      - {field: version, versionGte: "2.0.0"}
+      - any:
+          - {field: plan, eq: pro}
+          - {field: userId, rollout: 50}
+  launch_offer:
+    field: country
+    in: [FR, DE]
+values:
+  welcome:
+    overrides:
+      - {when: pro, value: Welcome to Pro}
+      - {when: launch_offer, value: Try Pro today}
+  export_limit:
+    overrides:
+      - {when: pro, value: 100}
+  smart_search:
+    overrides:
+      - {when: early_access, value: true}
+  discount:
+    overrides:
+      - {when: launch_offer, value: 0.25}

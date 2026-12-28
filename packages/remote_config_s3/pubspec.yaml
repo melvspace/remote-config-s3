@@ -1,0 +1,12 @@
+name: remote_config_s3
+version: 0.1.0
+resolution: workspace
+environment:
+  sdk: ^3.9.0
+dependencies:
+  http: ^1.4.0
+  msgpack_codec: ^2.0.2
+  crypto: ^3.0.6
+  pub_semver: ^2.2.0
+dev_dependencies:
+  test: ^1.26.2
