@@ -48,11 +48,7 @@ void run(List<String> arguments) {
   final schema = File(args.option('schema')!);
   final env = File(args.option('env')!);
   final output = File(args.option('out')!);
-  final paths = [
-    schema,
-    env,
-    output,
-  ].map((file) => file.absolute.uri.normalizePath()).toSet();
+  final paths = [schema, env, output].map(_canonicalPath).toSet();
 
   if (paths.length != 3) {
     throw const FormatException(
@@ -199,6 +195,12 @@ values:
   }
 }
 
+String _canonicalPath(File file) {
+  if (file.existsSync()) return file.resolveSymbolicLinksSync();
+
+  return file.absolute.uri.normalizePath().toFilePath();
+}
+
 int _ruleIndex(Map item, String name) {
   final rules = item['overrides'] as List? ?? [];
 
@@ -221,6 +223,8 @@ void _create(File file, String source) {
 }
 
 void _write(File file, List<int> bytes) {
+  if (file.existsSync()) file = File(file.resolveSymbolicLinksSync());
+
   file.parent.createSync(recursive: true);
   final temp = file.parent.createTempSync('.rc-');
 

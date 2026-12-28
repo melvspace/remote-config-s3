@@ -32,6 +32,26 @@ void main() {
 
   tearDown(() => dir.deleteSync(recursive: true));
 
+  test('rejects output aliases and keeps shared schema links intact', () {
+    final alias = Link('${dir.path}/current')..createSync(dir.path);
+    final originalSchema = schema.readAsStringSync();
+    final originalValues = values.readAsStringSync();
+
+    for (final name in ['schema.yaml', 'prod.yaml']) {
+      output = File('${alias.path}/$name');
+      expect(() => cli(['compile']), throwsFormatException);
+      expect(schema.readAsStringSync(), originalSchema);
+      expect(values.readAsStringSync(), originalValues);
+    }
+
+    output = File('${dir.path}/config.bin');
+    final link = Link('${dir.path}/shared.yaml')..createSync(schema.path);
+    schema = File(link.path);
+    cli(['define', 'limit', 'int']);
+    expect(link.existsSync(), isTrue);
+    expect(File(link.targetSync()).readAsStringSync(), contains('limit'));
+  }, skip: Platform.isWindows);
+
   test('compiles two environments and serves one to the Dart client', () async {
     cli(['define', 'limit', 'int', '-1']);
     cli(['set', 'limit', '10']);

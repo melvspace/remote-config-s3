@@ -27,6 +27,7 @@ final class RemoteConfig {
   ConfigSnapshot? _active;
   ConfigSnapshot? _pending;
   ({ConfigSource source, Future<bool> result})? _inFlight;
+  int _pendingActivations = 0;
   Uri? _etagUrl;
   String? _etag;
 
@@ -50,7 +51,13 @@ final class RemoteConfig {
   T? get<T extends Object>(String key) {
     final value = _values[key];
 
-    if (value is T) return value;
+    if (value is T) {
+      final type = _active?.typeOf(key);
+      final wrongNumberType =
+          type == 'int' && T == double || type == 'double' && T == int;
+
+      if (!wrongNumberType) return value;
+    }
 
     final fallback = _defaults[key];
 
@@ -96,7 +103,7 @@ final class RemoteConfig {
     switch (source) {
       case LoaderSource(:final read):
         final data = await Future.sync(read).timeout(timeout);
-        stageBytes(Uint8List.sublistView(data));
+        _stage(Uint8List.sublistView(data));
 
         return true;
       case UrlSource(:final uri):
@@ -116,9 +123,11 @@ final class RemoteConfig {
 
       if (result == null) return false;
 
-      _pending = ConfigSnapshot.decode(result.body);
-      _etagUrl = uri;
-      _etag = result.etag;
+      _stage(
+        result.body,
+        uri: uri,
+        etag: result.etag,
+      );
 
       return true;
     } finally {
@@ -139,16 +148,29 @@ final class RemoteConfig {
   }
 
   Future<bool> fetchAndActivate({ConfigSource? source}) async {
-    await fetch(source: source);
+    _pendingActivations++;
 
-    return activate();
+    try {
+      await fetch(source: source);
+
+      return activate();
+    } finally {
+      _pendingActivations--;
+    }
   }
 
   void stageBytes(Uint8List bytes) {
-    final snapshot = ConfigSnapshot.decode(bytes);
-    _pending = snapshot;
-    _etagUrl = null;
-    _etag = null;
+    if (_inFlight != null || _pendingActivations > 0) {
+      throw StateError('Cannot stage bytes during a fetch');
+    }
+
+    _stage(bytes);
+  }
+
+  void _stage(Uint8List bytes, {Uri? uri, String? etag}) {
+    _pending = ConfigSnapshot.decode(bytes);
+    _etagUrl = uri;
+    _etag = etag;
   }
 
   void loadBytes(Uint8List bytes) {

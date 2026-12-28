@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -57,6 +58,55 @@ const attrs = {
 };
 
 void main() {
+  test('numeric getters respect declared types even for whole doubles', () {
+    final config = RemoteConfig()..loadBytes(build());
+    expect(config.get<int>('ratio'), isNull);
+    expect(config.get<double>('count'), isNull);
+    expect(config.get<num>('ratio'), 1);
+    expect(config.get<num>('count'), 4);
+
+    final fallback = RemoteConfig(defaults: {'ratio': 9, 'count': 2.5})
+      ..loadBytes(build());
+    expect(fallback.getInt('ratio'), 9);
+    expect(fallback.getDouble('count'), 2.5);
+    expect(fallback.getDouble('ratio'), 1.0);
+    expect(fallback.getInt('count'), 4);
+  });
+
+  test('a delayed 304 cannot activate another source', () async {
+    final started = Completer<void>();
+    final response = Completer<http.Response>();
+    final client = MockClient((request) async {
+      if (!request.headers.containsKey('If-None-Match')) {
+        return http.Response.bytes(
+          build(),
+          200,
+          headers: {'etag': 'v1'},
+        );
+      }
+
+      started.complete();
+
+      return response.future;
+    });
+    final config = RemoteConfig(
+      url: url,
+      client: client,
+      attributes: attrs,
+    );
+    await config.fetch();
+    final activation = config.fetchAndActivate();
+    await started.future;
+    final other = build(percent: 0);
+    expect(() => config.stageBytes(other), throwsStateError);
+    expect(() => config.loadBytes(other), throwsStateError);
+    response.complete(http.Response('', 304));
+    expect(await activation, isTrue);
+    expect(config.getInt('count'), 8);
+    config.loadBytes(other);
+    expect(config.getInt('count'), 6);
+  });
+
   test(
     'local loaders accept byte views without a URL and preserve good data',
     () async {

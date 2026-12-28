@@ -83,7 +83,7 @@ Uint8List compileConfig({
 }
 
 typedef _Rule = ({String name, Object value});
-typedef _Parameter = ({Object? base, List<_Rule> rules});
+typedef _Parameter = ({String type, Object? base, List<_Rule> rules});
 
 final class ConfigSnapshot {
   ConfigSnapshot._(this._conditions, this._parameters);
@@ -148,6 +148,7 @@ final class ConfigSnapshot {
       }
 
       parameters[key] = (
+        type: type,
         base: item.containsKey('base') ? typed(item['base']) : null,
         rules: rules,
       );
@@ -155,6 +156,8 @@ final class ConfigSnapshot {
 
     return ConfigSnapshot._(conditions, parameters);
   }
+
+  String? typeOf(String key) => _parameters[key]?.type;
 
   Attributes evaluate([Attributes attributes = const {}]) {
     final matches = <String, bool>{};
