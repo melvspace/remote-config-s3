@@ -12,15 +12,16 @@ rc <command> [options]
   init                              Create starter files, keep existing files
   define KEY TYPE [DEFAULT]         Create or replace a schema declaration
   set KEY VALUE                     Set the environment base
+  experiment NAME YAML              Set the ID field and variant weights
   condition NAME YAML               Create or replace a condition
   override KEY NAME VALUE           Update in place or append (first match wins)
   unset KEY [NAME]                  Remove the base or one named override
-  remove parameter|condition NAME   Delete a declaration or condition
+  remove parameter|condition|experiment NAME
   validate                          Check schema and environment
   compile                           Write the binary locally
   evaluate [ATTRIBUTES]             Print resolved values as JSON
 
-Values and attributes use YAML syntax. Types are bool, int, double, string.
+Values and attributes use YAML syntax. Types are bool, int, double, string, object, array, json.
 Quote strings inside YAML if they look like numbers or booleans.
 ''';
 
@@ -94,6 +95,7 @@ values:
     if (const {
       'define',
       'condition',
+      'experiment',
       'override',
       'set',
       'unset',
@@ -165,25 +167,27 @@ void _execute(
     case ['define', final key, final type, ...final rest] when rest.length <= 1:
       spec.update(
         ['parameters', key],
-        {'type': type, if (rest.isNotEmpty) 'default': loadYaml(rest.single)},
+        {'type': type, if (rest.isNotEmpty) 'default': _argument(rest.single)},
       );
       save(schema, spec);
-    case ['condition', final name, final expression]:
-      if (!loadYaml(values.toString()).containsKey('conditions')) {
-        values.update(['conditions'], {});
+    case ['condition' || 'experiment', final name, final expression]:
+      final section = '${words.first}s';
+
+      if (!loadYaml(values.toString()).containsKey(section)) {
+        values.update([section], {});
       }
 
-      values.update(['conditions', name], loadYaml(expression));
+      values.update([section, name], _argument(expression));
       save(env, values);
     case ['set', final key, final value]:
       _ensureValue(values, key);
-      values.update(['values', key, 'base'], loadYaml(value));
+      values.update(['values', key, 'base'], _argument(value));
       save(env, values);
     case ['override', final key, final name, final value]:
       _ensureValue(values, key);
       final path = ['values', key, 'overrides'];
       final item = values.parseAt(['values', key]).value as Map;
-      final rule = {'when': name, 'value': loadYaml(value)};
+      final rule = {'when': name, 'value': _argument(value)};
 
       if (!item.containsKey('overrides')) {
         values.update(path, [rule]);
@@ -227,8 +231,8 @@ void _execute(
     case ['remove', 'parameter', final key]:
       spec.remove(['parameters', key]);
       save(schema, spec);
-    case ['remove', 'condition', final name]:
-      values.remove(['conditions', name]);
+    case ['remove', 'condition' || 'experiment', final name]:
+      values.remove(['${words[1]}s', name]);
       save(env, values);
     default:
       throw const FormatException(
@@ -236,6 +240,9 @@ void _execute(
       );
   }
 }
+
+// Strip YAML source spans before inserting a value into a different document.
+Object? _argument(String source) => jsonDecode(jsonEncode(loadYaml(source)));
 
 String _canonicalPath(File file) {
   if (file.existsSync()) return file.resolveSymbolicLinksSync();

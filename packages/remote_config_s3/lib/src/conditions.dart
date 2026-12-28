@@ -4,7 +4,9 @@ import 'package:crypto/crypto.dart';
 import 'package:pub_semver/pub_semver.dart';
 
 typedef Attributes = Map<String, Object>;
-typedef Predicate = bool Function(Attributes);
+typedef Evaluation = ({Attributes attributes, DateTime now});
+typedef Experiment = String? Function(Attributes);
+typedef Predicate = bool Function(Evaluation);
 
 Map<String, dynamic> mapping(Object? value, String path) {
   if (value is! Map ||
@@ -28,34 +30,10 @@ void checkFields(Map<String, dynamic> fields, Set<String> allowed) {
 bool scalar(Object? value) =>
     value is String || value is bool || (value is num && value.isFinite);
 
-Predicate condition(String name, Object? source) {
-  final node = mapping(source, 'Condition $name');
-
-  for (final group in ['all', 'any']) {
-    if (!node.containsKey(group)) continue;
-
-    final children = node[group];
-
-    if (node.length != 1 || children is! List || children.isEmpty) {
-      throw FormatException('$name.$group requires a nonempty list');
-    }
-
-    final tests = children.map((item) => condition(name, item)).toList();
-
-    return group == 'all'
-        ? (attrs) => tests.every((test) => test(attrs))
-        : (attrs) => tests.any((test) => test(attrs));
-  }
-
-  final field = node['field'];
-
-  if (field is! String || field.trim().isEmpty || node.length != 2) {
-    throw FormatException('$name requires a field and one operator');
-  }
-
+Object? Function(Attributes) _lookup(String field) {
   final path = field.split('.');
 
-  Object? read(Attributes attributes) {
+  return (attributes) {
     if (!attributes.containsKey(path.first)) return attributes[field];
 
     Object? value = attributes;
@@ -75,7 +53,147 @@ Predicate condition(String name, Object? source) {
     }
 
     return value;
+  };
+}
+
+double _bucket(String name, String id) {
+  final hash = sha256.convert(utf8.encode(jsonEncode([name, id]))).bytes;
+
+  return (hash[0] * 65536 + hash[1] * 256 + hash[2]) / 16777216;
+}
+
+class WeightedExperiment {
+  WeightedExperiment(this.assign, this.variants);
+
+  final Experiment assign;
+  final Set<String> variants;
+}
+
+WeightedExperiment experiment(String name, Object? source) {
+  final node = mapping(source, name);
+  checkFields(node, {'field', 'variants'});
+
+  final field = node['field'];
+  final weights = mapping(node['variants'], '$name.variants');
+
+  if (field is! String || field.trim().isEmpty || weights.length < 2) {
+    throw FormatException(
+      '$name requires an ID field and at least two variants',
+    );
   }
+
+  final lookup = _lookup(field);
+  final thresholds = <String, double>{};
+  var total = 0.0;
+
+  // Reordering a YAML mapping must not change user assignments.
+  final variants = weights.keys.toList()..sort();
+
+  for (final variant in variants) {
+    final weight = weights[variant];
+
+    if (weight is! num || weight < 0 || !weight.isFinite) {
+      throw FormatException('Invalid weight for $name.$variant');
+    }
+
+    total += weight;
+    thresholds[variant] = total;
+  }
+
+  if (!total.isFinite || total <= 0) {
+    throw FormatException('$name requires a positive total weight');
+  }
+
+  String? assign(Attributes attributes) {
+    final id = lookup(attributes);
+
+    if (id is! String || id.isEmpty) return null;
+
+    final point = _bucket(name, id) * total;
+
+    return thresholds.entries.firstWhere((e) => point < e.value).key;
+  }
+
+  return WeightedExperiment(assign, thresholds.keys.toSet());
+}
+
+Predicate condition(
+  String name,
+  Object? source,
+  Map<String, WeightedExperiment> experiments,
+  Set<DateTime> boundaries,
+) {
+  final node = mapping(source, 'Condition $name');
+
+  if (node.containsKey('experiment')) {
+    checkFields(node, {'experiment', 'variant'});
+    final test = experiments[node['experiment']];
+    final variant = node['variant'];
+
+    if (test == null || !test.variants.contains(variant)) {
+      throw FormatException('Unknown experiment or variant for $name');
+    }
+
+    return (context) => test.assign(context.attributes) == variant;
+  }
+
+  for (final group in ['all', 'any']) {
+    if (!node.containsKey(group)) continue;
+
+    final children = node[group];
+
+    if (node.length != 1 || children is! List || children.isEmpty) {
+      throw FormatException('$name.$group requires a nonempty list');
+    }
+
+    final tests = children
+        .map(
+          (item) => condition(
+            name,
+            item,
+            experiments,
+            boundaries,
+          ),
+        )
+        .toList();
+
+    return group == 'all'
+        ? (attrs) => tests.every((test) => test(attrs))
+        : (attrs) => tests.any((test) => test(attrs));
+  }
+
+  if (node.length == 1 &&
+      {'before', 'after', 'atOrAfter'}.contains(node.keys.single)) {
+    final op = node.keys.single;
+    final value = node[op];
+    final boundary = value is String ? DateTime.tryParse(value) : null;
+
+    if (boundary == null || !boundary.isUtc) {
+      throw FormatException(
+        '$name.$op requires an ISO timestamp with a time zone',
+      );
+    }
+
+    boundaries.add(
+      op == 'after' ? boundary.add(const Duration(milliseconds: 1)) : boundary,
+    );
+
+    return switch (op) {
+      'before' => (context) => context.now.isBefore(boundary),
+      'after' => (context) => context.now.isAfter(boundary),
+      _ => (context) => !context.now.isBefore(boundary),
+    };
+  }
+
+  final field = node['field'];
+
+  if (field is! String || field.trim().isEmpty || node.length != 2) {
+    throw FormatException('$name requires a field and one operator');
+  }
+
+  final lookup = _lookup(field);
+
+  Object? read(Evaluation context) => lookup(context.attributes);
 
   final op = node.keys.firstWhere((key) => key != 'field');
   final target = node[op];
@@ -91,10 +209,7 @@ Predicate condition(String name, Object? source) {
 
         if (id is! String || id.isEmpty) return false;
 
-        final hash = sha256.convert(utf8.encode(jsonEncode([name, id]))).bytes;
-        final bucket = (hash[0] * 65536 + hash[1] * 256 + hash[2]) / 16777216;
-
-        return bucket * 100 < target;
+        return _bucket(name, id) * 100 < target;
       };
     case 'gt' || 'gte' || 'lt' || 'lte' when target is num && target.isFinite:
       return (attrs) {

@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
+import 'package:collection/collection.dart';
 import 'package:http/http.dart' as http;
 
 import 'conditions.dart';
 import 'config.dart';
 import 'source.dart';
 import 'transport.dart';
+
+typedef _Update = ({ConfigSnapshot? config, Attributes values});
 
 final class RemoteConfig {
   RemoteConfig({
@@ -18,6 +23,9 @@ final class RemoteConfig {
   }) : _client = client,
        _defaults = Map.unmodifiable(defaults),
        _attributes = _copyAttributes(attributes);
+
+  final _updates = StreamController<_Update>.broadcast();
+  Timer? _timer;
 
   final Uri? url;
   final Duration timeout;
@@ -47,14 +55,70 @@ final class RemoteConfig {
 
   void setAttributes(Attributes attributes) {
     _attributes = _copyAttributes(attributes);
-    _values = _active?.evaluate(_attributes) ?? const {};
+    _resolve();
   }
 
-  T? get<T extends Object>(String key) {
-    final value = _values[key];
+  String? variant(String experiment) =>
+      _active?.variant(experiment, _attributes);
+
+  void _resolve() {
+    _timer?.cancel();
+    final now = clock.now();
+    _values = _active?.evaluate(_attributes, now) ?? const {};
+
+    if (_updates.isClosed) return;
+
+    _updates.add((config: _active, values: _values));
+    final next = _active?.nextBoundary(now);
+
+    if (next != null) {
+      final delay = next.difference(now).inMilliseconds.clamp(1, 2147483647);
+      _timer = Timer(Duration(milliseconds: delay), _resolve);
+    }
+  }
+
+  Stream<Attributes> get changes => _updates.stream
+      .map(
+        (event) =>
+            Map<String, Object>.unmodifiable({..._defaults, ...event.values}),
+      )
+      .distinct(const DeepCollectionEquality().equals);
+
+  Stream<T?> watch<T extends Object>(String key) => Stream<T?>.multi((sink) {
+    sink.add(get<T>(key));
+    final subscription = _updates.stream.listen(
+      (event) => sink.add(
+        _read<T>(
+          key,
+          event.values,
+          event.config,
+        ),
+      ),
+      onDone: sink.close,
+    );
+    sink.onCancel = subscription.cancel;
+  }).distinct(const DeepCollectionEquality().equals);
+
+  void dispose() {
+    _timer?.cancel();
+    _updates.close();
+  }
+
+  T? get<T extends Object>(String key) => _read<T>(
+    key,
+    _values,
+    _active,
+  );
+
+  T? _read<T extends Object>(
+    String key,
+    Attributes values,
+    ConfigSnapshot? config,
+  ) {
+    final value = values[key];
 
     if (value is T) {
-      final type = _active?.typeOf(key);
+      final type = config?.typeOf(key);
       final wrongNumberType =
           type == 'int' && T == double || type == 'double' && T == int;
 
@@ -65,6 +129,9 @@ final class RemoteConfig {
 
     return fallback is T ? fallback : null;
   }
+
+  Map<String, Object?>? getObject(String key) => get<Map<String, Object?>>(key);
+  List<Object?>? getArray(String key) => get<List<Object?>>(key);
 
   bool getBool(String key) => get<bool>(key) ?? false;
   int getInt(String key) => get<int>(key) ?? 0;
@@ -144,9 +211,9 @@ final class RemoteConfig {
 
     if (snapshot == null) return false;
 
-    _values = snapshot.evaluate(_attributes);
     _active = snapshot;
     _pending = null;
+    _resolve();
 
     return true;
   }

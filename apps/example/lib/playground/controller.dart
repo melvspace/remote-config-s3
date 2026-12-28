@@ -42,14 +42,28 @@ class PlaygroundController extends Notifier<PlaygroundState> {
   String? _stagedName;
 
   @override
-  PlaygroundState build() => (
-    source: SourceKind.asset,
-    active: null,
-    staged: null,
-    busy: false,
-    error: null,
-    attributeError: null,
-  );
+  PlaygroundState build() {
+    final subscription = _config.changes.listen((_) {
+      if (!ref.mounted) return;
+
+      _publish(
+        busy: state.busy,
+        error: state.error,
+        attributeError: state.attributeError,
+      );
+    });
+    ref.onDispose(subscription.cancel);
+    ref.onDispose(_config.dispose);
+
+    return (
+      source: SourceKind.asset,
+      active: null,
+      staged: null,
+      busy: false,
+      error: null,
+      attributeError: null,
+    );
+  }
 
   void select(SourceKind source) {
     if (state.busy) return;

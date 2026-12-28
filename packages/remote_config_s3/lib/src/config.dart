@@ -1,9 +1,27 @@
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
+
 import 'binary.dart';
 import 'conditions.dart';
 
-const _types = {'bool', 'int', 'double', 'string'};
+const _types = {'bool', 'int', 'double', 'string', 'object', 'array', 'json'};
+
+Object? freezeJson(Object? value) {
+  if (value == null || scalar(value)) return value;
+
+  if (value is List) {
+    return List<Object?>.unmodifiable(value.map(freezeJson));
+  }
+
+  if (value is Map && value.keys.every((key) => key is String)) {
+    return Map<String, Object?>.unmodifiable(
+      value.map((key, child) => MapEntry(key as String, freezeJson(child))),
+    );
+  }
+
+  throw const FormatException('Expected a JSON-compatible value');
+}
 
 Object _typed(
   String key,
@@ -11,6 +29,10 @@ Object _typed(
   Object? value,
 ) {
   switch (type) {
+    case 'object' when value is Map:
+    case 'array' when value is List:
+    case 'json' when value is Map || value is List:
+      return freezeJson(value)!;
     case 'bool' when value is bool:
     case 'int'
         when value is int &&
@@ -32,7 +54,7 @@ Uint8List compileConfig({
   final spec = mapping(schema, 'schema');
   final env = mapping(environment, 'environment');
   checkFields(spec, {'parameters'});
-  checkFields(env, {'conditions', 'values'});
+  checkFields(env, {'experiments', 'conditions', 'values'});
 
   final parameters = mapping(spec['parameters'], 'parameters');
   final values = mapping(env['values'], 'values');
@@ -74,6 +96,7 @@ Uint8List compileConfig({
   }
 
   final data = {
+    if (env.containsKey('experiments')) 'experiments': env['experiments'],
     'conditions': env.containsKey('conditions') ? env['conditions'] : {},
     'values': compiled,
   };
@@ -86,7 +109,26 @@ typedef _Rule = ({String name, Object value});
 typedef _Parameter = ({String type, Object? base, List<_Rule> rules});
 
 final class ConfigSnapshot {
-  ConfigSnapshot._(this._conditions, this._parameters);
+  ConfigSnapshot._(
+    this._conditions,
+    this._parameters,
+    this._experiments,
+    this._boundaries,
+  );
+
+  final Map<String, WeightedExperiment> _experiments;
+  final List<DateTime> _boundaries;
+
+  DateTime? nextBoundary(DateTime now) {
+    for (final boundary in _boundaries) {
+      if (boundary.isAfter(now)) return boundary;
+    }
+
+    return null;
+  }
+
+  String? variant(String name, Attributes attributes) =>
+      _experiments[name]?.assign(attributes);
 
   final Map<String, Predicate> _conditions;
   final Map<String, _Parameter> _parameters;
@@ -96,12 +138,29 @@ final class ConfigSnapshot {
 
   factory ConfigSnapshot._parse(Object? source) {
     final data = mapping(source, 'config');
-    checkFields(data, {'conditions', 'values'});
+    checkFields(data, {'experiments', 'conditions', 'values'});
 
-    final conditions = mapping(
-      data['conditions'],
-      'conditions',
-    ).map((name, node) => MapEntry(name, condition(name, node)));
+    final experiments = mapping(
+      data.containsKey('experiments') ? data['experiments'] : {},
+      'experiments',
+    ).map((name, node) => MapEntry(name, experiment(name, node)));
+
+    final boundaries = <DateTime>{};
+    final conditions =
+        mapping(
+          data['conditions'],
+          'conditions',
+        ).map(
+          (name, node) => MapEntry(
+            name,
+            condition(
+              name,
+              node,
+              experiments,
+              boundaries,
+            ),
+          ),
+        );
     final parameters = <String, _Parameter>{};
 
     for (final entry in mapping(data['values'], 'values').entries) {
@@ -154,12 +213,18 @@ final class ConfigSnapshot {
       );
     }
 
-    return ConfigSnapshot._(conditions, parameters);
+    return ConfigSnapshot._(
+      conditions,
+      parameters,
+      experiments,
+      boundaries.toList()..sort(),
+    );
   }
 
   String? typeOf(String key) => _parameters[key]?.type;
 
-  Attributes evaluate([Attributes attributes = const {}]) {
+  Attributes evaluate([Attributes attributes = const {}, DateTime? now]) {
+    final context = (attributes: attributes, now: now ?? clock.now());
     final matches = <String, bool>{};
     final result = <String, Object>{};
 
@@ -169,7 +234,7 @@ final class ConfigSnapshot {
       for (final rule in entry.value.rules) {
         final matchesRule = matches.putIfAbsent(
           rule.name,
-          () => _conditions[rule.name]!(attributes),
+          () => _conditions[rule.name]!(context),
         );
 
         if (matchesRule) {
