@@ -8,6 +8,8 @@ import 'package:remote_config_s3/remote_config_s3.dart';
 import 'package:yaml/yaml.dart';
 import 'package:yaml_edit/yaml_edit.dart';
 
+import 'generate.dart';
+
 const _usage = '''
 rc <command> [options]
   init                              Create starter files, keep existing files
@@ -21,6 +23,7 @@ rc <command> [options]
   validate                          Check schema and environment
   compile [--sign-key FILE]         Write an optionally signed binary
   public-key --sign-key FILE        Print the base64 verification key
+  generate [--out FILE]             Generate config_values.dart from the schema
   evaluate [ATTRIBUTES]             Print resolved values as JSON
 
 Values and attributes use YAML syntax. Types are bool, int, double, string, object, array, json.
@@ -32,7 +35,7 @@ void run(List<String> arguments, {void Function(String) write = print}) {
   final parser = ArgParser()
     ..addOption('schema', defaultsTo: 'schema.yaml')
     ..addOption('env', defaultsTo: 'values.yaml')
-    ..addOption('out', defaultsTo: 'config.bin')
+    ..addOption('out')
     ..addOption('sign-key')
     ..addFlag(
       'help',
@@ -52,7 +55,10 @@ void run(List<String> arguments, {void Function(String) write = print}) {
 
   final schema = File(args.option('schema')!);
   final env = File(args.option('env')!);
-  final output = File(args.option('out')!);
+  final generateCode = words.first == 'generate';
+  final output = File(
+    args.option('out') ?? (generateCode ? 'config_values.dart' : 'config.bin'),
+  );
   final keyPath = args.option('sign-key');
 
   if (keyPath != null && !{'compile', 'public-key'}.contains(words.first)) {
@@ -93,6 +99,13 @@ void run(List<String> arguments, {void Function(String) write = print}) {
     throw const FormatException(
       'Use distinct schema, environment and output paths',
     );
+  }
+
+  if (generateCode && words.length == 1) {
+    final code = generate(loadYaml(schema.readAsStringSync()));
+    _write(output, utf8.encode(code));
+
+    return;
   }
 
   if (words.first == 'init' && words.length == 1) {

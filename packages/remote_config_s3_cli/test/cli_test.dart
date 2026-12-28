@@ -58,6 +58,17 @@ void main() {
     expect(() => cli(['remove', 'experiment', 'nav']), throwsFormatException);
   });
 
+  test('generates getters and per-key streams from the schema alone', () {
+    cli(['define', 'my_items', 'array']);
+    values.deleteSync();
+    output = File('${dir.path}/config_values.dart');
+    cli(['generate']);
+    final code = output.readAsStringSync();
+    expect(code, contains('bool? get newUi'));
+    expect(code, contains('Stream<bool?> get watchNewUi'));
+    expect(code, contains('List<Object?>? get myItems'));
+  });
+
   test('concurrent commands retain both edits', () async {
     final library = await Isolate.resolvePackageUri(
       Uri.parse('package:remote_config_s3_cli/remote_config_s3_cli.dart'),
