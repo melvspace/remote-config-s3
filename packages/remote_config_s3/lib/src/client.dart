@@ -5,6 +5,7 @@ import 'package:clock/clock.dart';
 import 'package:collection/collection.dart';
 import 'package:http/http.dart' as http;
 
+import 'cache.dart';
 import 'conditions.dart';
 import 'config.dart';
 import 'source.dart';
@@ -26,6 +27,8 @@ final class RemoteConfig {
 
   final _updates = StreamController<_Update>.broadcast();
   Timer? _timer;
+  Uint8List? _activeBytes;
+  Uint8List? _pendingBytes;
 
   final Uri? url;
   final Duration timeout;
@@ -212,7 +215,9 @@ final class RemoteConfig {
     if (snapshot == null) return false;
 
     _active = snapshot;
+    _activeBytes = _pendingBytes;
     _pending = null;
+    _pendingBytes = null;
     _resolve();
 
     return true;
@@ -239,9 +244,32 @@ final class RemoteConfig {
   }
 
   void _stage(Uint8List bytes, {Uri? uri, String? etag}) {
-    _pending = ConfigSnapshot.decode(bytes);
+    final copy = Uint8List.fromList(bytes);
+    _pending = ConfigSnapshot.decode(copy);
+    _pendingBytes = copy;
     _etagUrl = uri;
     _etag = etag;
+  }
+
+  Future<bool> saveTo(ConfigCache cache) async {
+    final bytes = _activeBytes;
+
+    if (bytes == null) return false;
+
+    await cache.write(Uint8List.fromList(bytes));
+
+    return true;
+  }
+
+  Future<bool> restoreFrom(ConfigCache cache) async {
+    final current = _active;
+    final bytes = await cache.read();
+
+    if (bytes == null || _active != current || hasPendingChanges) return false;
+
+    loadBytes(bytes);
+
+    return true;
   }
 
   void loadBytes(Uint8List bytes) {
