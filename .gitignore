@@ -1,5 +1,39 @@
+# Dart and Flutter
 .dart_tool/
+.packages
+.pub/
+.pub-cache/
+.flutter-plugins
+.flutter-plugins-dependencies
+.fvm/
 build/
 coverage/
-.flutter-plugins-dependencies
+pubspec_overrides.yaml
+
+# Local config builds, edit locks and temporary writes
+*.bin
 *.rc.lock
+.rc-*/
+.config-*/
+
+# Local signing material and environment settings
+*.seed
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+
+# Public test fixture and bundled configs required by the example
+!/tool/demo-only.seed
+!/apps/example/config/demo.bin
+!/apps/example/config/showcase.bin
+
+# Editor and OS files
+.idea/
+*.iml
+*.swp
+.DS_Store
+Thumbs.db
