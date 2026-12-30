@@ -39,6 +39,144 @@ void main() {
     ..createSync(recursive: true)
     ..writeAsStringSync(content);
 
+  test('imported attributes keep global paths and validate edits', () {
+    schema.writeAsStringSync('imports: [{path: game.yaml, namespace: game}]');
+    final module = yaml('game.yaml', '''
+attributes:
+  custom.level: {type: int, description: Player level}
+parameters: {}
+''');
+    values.writeAsStringSync('values: {}');
+
+    cli(['attribute', 'custom.level', 'double']);
+    expect(module.readAsStringSync(), contains('Player level'));
+    cli(['condition', 'high', '{field: custom.level, gt: 10}']);
+
+    final original = module.readAsStringSync();
+
+    expect(
+      () => cli(['attribute', 'custom.level', 'string']),
+      throwsFormatException,
+    );
+    expect(
+      () => cli(['remove', 'attribute', 'custom.level']),
+      throwsFormatException,
+    );
+    expect(module.readAsStringSync(), original);
+
+    cli(['remove', 'condition', 'high']);
+    cli(['remove', 'attribute', 'custom.level']);
+    expect(module.readAsStringSync(), isNot(contains('custom.level')));
+  });
+
+  test(
+    'attribute edits accept structured YAML and protect referenced items',
+    () {
+      cli(['attribute', 'tags', '{type: array, items: {type: string}}']);
+      cli(['condition', 'betaTag', '{field: tags, containsAny: [beta]}']);
+      final original = schema.readAsStringSync();
+
+      expect(
+        () => cli(['attribute', 'tags', '{type: array, items: {type: int}}']),
+        throwsFormatException,
+      );
+      expect(schema.readAsStringSync(), original);
+    },
+  );
+
+  test('generated nested attributes drive array conditions', () async {
+    schema.writeAsStringSync('''
+attributes:
+  user.active: {type: bool}
+  orders:
+    type: array
+    items:
+      type: object
+      properties:
+        product_id: {type: string}
+        price: {type: double}
+        tags: {type: array, items: {type: string}}
+  grid:
+    type: array
+    items: {type: array, items: {type: int}}
+parameters:
+  paid: {type: bool, default: false}
+''');
+    values.writeAsStringSync('''
+conditions:
+  eligible:
+    all:
+      - {field: user.active, eq: true}
+      - {field: grid.0.1, eq: 2}
+      - field: orders
+        some:
+          all:
+            - {field: item.price, gte: 10}
+            - {field: item.tags, containsAny: [featured]}
+values:
+  paid:
+    overrides: [{when: eligible, value: true}]
+''');
+
+    cli(['compile']);
+    final snapshot = ConfigSnapshot.decode(output.readAsBytesSync());
+    output = File('${dir.path}/generated.dart');
+    cli(['generate']);
+    final script = yaml('check.dart', '''
+import 'dart:convert';
+import 'generated.dart';
+
+void main() {
+  const attributes = ConfigAttributes(
+    user: ConfigAttributesUser(active: true),
+    orders: [
+      ConfigAttributesOrdersItem(
+        productId: 'sku',
+        price: 10.5,
+        tags: ['featured'],
+      ),
+      ConfigAttributesOrdersItem(),
+    ],
+    grid: [[1, 2]],
+  );
+
+  print(jsonEncode(attributes.toMap()));
+}
+''');
+
+    final result = await Process.run(
+      Platform.resolvedExecutable,
+      [
+        '--packages=${await Isolate.packageConfig}',
+        script.path,
+      ],
+    );
+    expect(result.exitCode, 0, reason: result.stderr.toString());
+
+    final attrs = Attributes.from(jsonDecode(result.stdout));
+
+    expect(attrs['orders'], [
+      {
+        'product_id': 'sku',
+        'price': 10.5,
+        'tags': ['featured'],
+      },
+      {},
+    ]);
+    expect(snapshot.evaluate(attrs)['paid'], isTrue);
+  });
+
+  test('generation rejects ambiguous Dart names', () {
+    schema.writeAsStringSync('''
+attributes:
+  user.first_name: {type: string}
+  user.firstName: {type: string}
+parameters: {}
+''');
+
+    expect(() => cli(['generate']), throwsFormatException);
+  });
+
   test('define preserves metadata in imported parameters', () {
     schema.writeAsStringSync('imports: [{path: auth.yaml, namespace: auth}]');
     values.writeAsStringSync('values: {}');
@@ -214,6 +352,7 @@ values:
 
   test('signs experiments and structured overrides for a pinned client', () {
     cli(['define', 'menu', 'object', '{tabs: [home]}']);
+    cli(['attribute', 'user.id', 'string']);
     cli(['experiment', 'nav', '{field: user.id, variants: {a: 0, b: 1}}']);
     cli(['condition', 'betaNav', '{experiment: nav, variant: b}']);
     cli(['override', 'menu', 'betaNav', '{tabs: [home, news]}']);
@@ -280,6 +419,7 @@ values:
   });
 
   test('compiles combined string conditions on nested fields', () {
+    cli(['attribute', 'user.tag', 'string']);
     cli([
       'condition',
       'preview',
@@ -304,6 +444,7 @@ values:
   });
 
   test('preserves regex escapes and anchors through YAML and binary', () {
+    cli(['attribute', 'app.build', 'string']);
     cli([
       'condition',
       'release',
@@ -326,6 +467,7 @@ values:
   });
 
   test('evaluate traverses nested YAML before literal dotted keys', () {
+    cli(['attribute', 'items.0.id', 'string']);
     cli([
       'condition',
       'paid',
@@ -372,6 +514,7 @@ values:
   test('compiles two environments and serves one to the Dart client', () async {
     cli(['define', 'limit', 'int', '-1']);
     cli(['set', 'limit', '10']);
+    cli(['attribute', 'plan', 'string']);
     cli(['condition', 'vip', '{field: plan, eq: paid}']);
     cli(['override', 'limit', 'vip', '15']);
     cli(['override', 'limit', 'vip', '20']);
@@ -425,6 +568,7 @@ values:
   test('removing a base preserves overrides above the schema default', () {
     cli(['define', 'limit', 'int', '2']);
     cli(['set', 'limit', '4']);
+    cli(['attribute', 'plan', 'string']);
     cli(['condition', 'vip', '{field: plan, eq: paid}']);
     cli(['override', 'limit', 'vip', '8']);
     cli(['unset', 'limit']);

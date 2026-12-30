@@ -14,17 +14,18 @@ import 'modules.dart';
 const _usage = '''
 rc <command> [options]
   init                              Create starter files, keep existing files
+  attribute PATH TYPE_OR_YAML       Declare a condition field
   define KEY TYPE [DEFAULT]         Create or replace a schema declaration
   set KEY VALUE                     Set the environment base
   experiment NAME YAML              Set the ID field and variant weights
   condition NAME YAML               Create or replace a condition
   override KEY NAME VALUE           Update in place or append (first match wins)
   unset KEY [NAME]                  Remove the base or one named override
-  remove parameter|condition|experiment NAME
+  remove attribute|parameter|condition|experiment NAME
   validate                          Check schema and environment
   compile [--sign-key FILE]         Write an optionally signed binary
   public-key --sign-key FILE        Print the base64 verification key
-  generate [--out FILE]             Generate config_values.dart from the schema
+  generate [--out FILE]             Generate typed values and attributes
   evaluate [ATTRIBUTES]             Print resolved values as JSON
 
 Values and attributes use YAML syntax. Types are bool, int, double, string, object, array, json.
@@ -110,6 +111,7 @@ void run(List<String> arguments, {void Function(String) write = print}) {
   final target = args.option('module');
   final editing = const {
     'define',
+    'attribute',
     'condition',
     'experiment',
     'override',
@@ -141,6 +143,12 @@ void run(List<String> arguments, {void Function(String) write = print}) {
   if (words.first == 'init' && words.length == 1) {
     final existingSchema = schema.existsSync();
     _create(schema, '''
+attributes:
+  platform: {type: string}
+  version: {type: string}
+  userId: {type: string}
+  user.plan: {type: string}
+
 parameters:
   welcome:
     type: string
@@ -254,7 +262,9 @@ void _execute(
   }
 
   (Module, String) edit(String section, String name) {
-    final modules = section == 'parameters' ? schema : env;
+    final modules = const {'parameters', 'attributes'}.contains(section)
+        ? schema
+        : env;
 
     return modules.edit(
       section,
@@ -283,6 +293,28 @@ void _execute(
 
       final config = ConfigSnapshot.decode(compile());
       write(jsonEncode(config.evaluate(Attributes.from(raw))));
+    case ['attribute', final path, final type]:
+      final (spec, key) = edit('attributes', path);
+
+      final declaration = _argument(type);
+      final previous = spec.data['attributes'][key];
+
+      if (declaration is Map) {
+        spec.editor.update(['attributes', key], declaration);
+      } else {
+        spec.editor.update(
+          ['attributes', key],
+          {
+            if (previous is Map && previous.containsKey('description'))
+              'description': previous['description'],
+            if (previous is Map && previous.containsKey('metadata'))
+              'metadata': previous['metadata'],
+            'type': type,
+          },
+        );
+      }
+
+      save(spec);
     case ['define', final name, final type, ...final rest]
         when rest.length <= 1:
       final (spec, key) = edit('parameters', name);
@@ -381,9 +413,10 @@ void _execute(
       }
 
       save(module);
-    case ['remove', 'parameter', final name]:
-      final (spec, key) = edit('parameters', name);
-      spec.editor.remove(['parameters', key]);
+    case ['remove', 'parameter' || 'attribute', final name]:
+      final section = '${words[1]}s';
+      final (spec, key) = edit(section, name);
+      spec.editor.remove([section, key]);
       save(spec);
     case ['remove', 'condition' || 'experiment', final name]:
       final section = '${words[1]}s';

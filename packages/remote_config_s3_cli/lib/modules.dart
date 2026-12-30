@@ -116,7 +116,7 @@ class Modules {
 
   Map<String, Map<String, dynamic>> merge() {
     final sections = schema
-        ? ['parameters']
+        ? ['parameters', 'attributes']
         : ['conditions', 'experiments', 'values'];
     final result = <String, Map<String, dynamic>>{
       if (schema) 'parameters': {} else 'values': {},
@@ -147,7 +147,8 @@ class Modules {
             throw FormatException('Invalid key in ${module.file.path}');
           }
 
-          final name = '${module.prefix}$key';
+          // Attribute paths refer to the app's global input map.
+          final name = section == 'attributes' ? key : '${module.prefix}$key';
           final previous = _owners[(section, name)];
 
           if (previous != null) {
@@ -158,7 +159,7 @@ class Modules {
 
           _owners[(section, name)] = module;
 
-          if (schema) namespaces[name] = module.prefix;
+          if (section == 'parameters') namespaces[name] = module.prefix;
 
           merged[name] = entry.value;
         }
@@ -207,7 +208,7 @@ class Modules {
       module = selected;
     }
 
-    final localKey = key.startsWith(module.prefix)
+    final localKey = section != 'attributes' && key.startsWith(module.prefix)
         ? key.substring(module.prefix.length)
         : key;
 
@@ -226,7 +227,7 @@ class Modules {
     if (node is! Map) return node;
 
     return node.map((key, value) {
-      if (const {'all', 'any', 'overrides'}.contains(key)) {
+      if (const {'all', 'any', 'not', 'overrides'}.contains(key)) {
         return MapEntry(key, _resolve(module, value));
       }
 

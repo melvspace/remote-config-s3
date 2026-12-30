@@ -96,7 +96,7 @@ final class $typeName {
         throw FormatException('Conflicting generated name for $key');
       }
 
-      final literal = jsonEncode(key).replaceAll(r'$', r'\$');
+      final literal = _literal(key);
       final type = _types[parameters[key]['type']]!;
 
       result
@@ -111,8 +111,110 @@ final class $typeName {
     result.writeln('}');
   }
 
+  if (schema.containsKey('attributes')) {
+    result.write(_generateAttributes(AttributeSchema(schema['attributes'])));
+  }
+
   return result.toString();
 }
+
+String _literal(String key) => jsonEncode(key).replaceAll(r'$', r'\$');
+
+String _generateAttributes(AttributeSchema root) {
+  final output = StringBuffer();
+  final classes = <String>{};
+
+  String encode(
+    AttributeSchema node,
+    String value, {
+    bool optional = false,
+  }) {
+    final access = optional ? '$value?' : value;
+
+    if (node.type == 'object') return '$access.toMap()';
+
+    if (node.type == 'array') {
+      final item = encode(node.items!, 'item');
+
+      if (item == 'item') return '$access.toList()';
+
+      return '$access.map((item) => $item).toList()';
+    }
+
+    return value;
+  }
+
+  String emit(AttributeSchema node, String name) {
+    if (node.type == 'array') {
+      return 'List<${emit(node.items!, '${name}Item')}>';
+    }
+
+    if (node.type != 'object') return _types[node.type]!;
+
+    if (!classes.add(name)) {
+      throw FormatException('Conflicting generated attribute class $name');
+    }
+
+    final fields = <String, String>{};
+    final entries = StringBuffer();
+
+    for (final entry in node.properties.entries) {
+      final getter = _getter(entry.key);
+      final field = _attributeReserved.contains(getter)
+          ? 'value${_capitalize(getter)}'
+          : getter;
+
+      if (fields.containsKey(field) || field == name) {
+        throw FormatException('Conflicting generated field $name.$field');
+      }
+
+      fields[field] = emit(entry.value, '$name${_capitalize(field)}');
+      final value = encode(
+        entry.value,
+        field,
+        optional: true,
+      );
+      entries.writeln('    ${_literal(entry.key)}: ?$value,');
+    }
+
+    output
+      ..writeln()
+      ..writeln('final class $name {');
+
+    if (fields.isEmpty) {
+      output.writeln('  const $name();');
+    } else {
+      output.writeln('  const $name({');
+
+      for (final field in fields.keys) {
+        output.writeln('    this.$field,');
+      }
+
+      output
+        ..writeln('  });')
+        ..writeln();
+
+      for (final field in fields.entries) {
+        output.writeln('  final ${field.value}? ${field.key};');
+      }
+    }
+
+    output
+      ..writeln()
+      ..writeln('  Attributes toMap() => {')
+      ..write(entries)
+      ..writeln('  };')
+      ..writeln('}');
+
+    return name;
+  }
+
+  emit(root, 'ConfigAttributes');
+
+  return output.toString();
+}
+
+const _attributeReserved = {'int', 'double', 'bool', 'Attributes', 'toMap'};
 
 final _reserved =
     ('abstract as assert async await base break case catch class const '
