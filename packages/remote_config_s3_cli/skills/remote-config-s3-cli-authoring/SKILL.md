@@ -1,6 +1,6 @@
 ---
 name: remote-config-s3-cli-authoring
-description: Use remote_config_s3_cli to edit YAML schemas and environments, target users, validate overrides and experiments, compile or sign binaries, and generate Dart config bindings.
+description: Use remote_config_s3_cli to edit modular YAML schemas and environments, target users with string or regex conditions, validate overrides and experiments, compile or sign binaries, and generate Dart config bindings.
 ---
 
 # Author remote_config_s3 configs
@@ -64,11 +64,45 @@ values:
       - {when: focused, value: true}
 ```
 
+## Match strings
+
+Use `contains`, `notContains`, `startsWith` and `endsWith` for literal text.
+Use `matches` or `notMatches` for Dart regex searches. For a whole string,
+anchor both ends and preserve backslashes with YAML single quotes, as in
+`{field: build, matches: '^release-\d+$'}`. Invalid patterns fail compilation.
+Check case differences and missing fields. All six operators are case-sensitive
+and return false for missing or non-string attributes, including negative tests.
+
+## Work with modules
+
+Pass the root files to `--schema` and `--env`. Follow each file's `imports`
+relative to that file. Both roots and modules accept the same import syntax.
+
+```yaml
+imports:
+  - {path: auth/schema.yaml, namespace: auth}
+  - 'shared/**/*.yaml'
+```
+
+- Preserve existing keys by omitting `namespace` when splitting a file.
+  Explicit namespaces compose across nested imports. Keep glob matches
+  disjoint from explicit imports. Missing matches, repeated files, cycles
+  and duplicate declarations fail validation.
+- Use qualified keys for existing entries. The CLI finds the owning file.
+  To add a key to an imported file, use a root-relative module path, e.g.
+  `config_cli define social_login bool false --module auth/schema.yaml`.
+  Without `--module`, new entries go in the root.
+- Split conditions, experiments and values across environment modules as
+  needed. Match the schema's qualified keys. Short condition and experiment
+  references resolve locally first, then globally. Attribute paths stay
+  unchanged. Check every importing environment after editing shared files.
+
 ## Produce artifacts
 
 Run `config_cli generate --out config_values.dart` after schema changes if
 the app uses generated bindings. It generates `ConfigValues` with nullable
-getters and per-key streams. Regenerate instead of editing generated code.
+getters and per-key streams such as `values.auth.socialLogin` and
+`values.auth.watchSocialLogin`. Regenerate instead of editing generated code.
 
 For signed releases use `config_cli compile --sign-key "$KEY_FILE" --out signed.bin`.
 The key file holds a base64-encoded 32-byte Ed25519 seed. Reuse the release

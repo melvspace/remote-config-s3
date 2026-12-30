@@ -177,6 +177,12 @@ Read structured values with `getObject()` or `getArray()`.
 | --- | --- |
 | Equality | `{field: user.plan, eq: pro}` |
 | Membership | `{field: items.0.id, in: [a, b]}` |
+| Contains a substring | `{field: channel, contains: beta}` |
+| Excludes a substring | `{field: user.email, notContains: '+test'}` |
+| Prefix | `{field: locale, startsWith: 'en-'}` |
+| Suffix | `{field: user.email, endsWith: '@example.com'}` |
+| Regex match | `{field: build, matches: '^release-\d+$'}` |
+| Regex exclusion | `{field: build, notMatches: '-rc\d+$'}` |
 | Numeric comparison | `{field: score, gte: 100}` |
 | Version comparison | `{field: app.version, versionLt: "3.0.0"}` |
 | Stable 10% rollout | `{field: user.id, rollout: 10}` |
@@ -187,6 +193,12 @@ Read structured values with `getObject()` or `getArray()`.
 Combine rules with nested `all` and `any` lists. Dotted paths traverse maps
 and zero-based list indexes. A missing path does not match. If the root is
 absent, the client also checks for a literal dotted key.
+
+All six string operators are case-sensitive. Missing or non-string fields
+fail even the negative checks. The first four use literal text. `matches`
+and `notMatches` use Dart's `RegExp.hasMatch`, which searches anywhere in the
+string. Anchor a pattern with `^` and `$` for a whole-string match. Use YAML
+single quotes to preserve backslashes. Invalid patterns fail compilation.
 
 Use a stable, nonempty string ID for rollouts and experiments. Reuse an
 experiment across parameters to keep their assignments consistent.
@@ -233,6 +245,102 @@ await subscription.cancel();
 
 A per-key stream emits the current value followed by distinct updates.
 Use `config.changes` to listen for updates to the whole resolved map.
+
+## Split configs into modules
+
+Keep one schema and one environment entry point. In this example, the
+schema imports a namespaced authentication module and a group of shared
+parameters. Save each block at the path in its first line.
+
+```yaml
+# config/schema.yaml
+imports:
+  - {path: auth/schema.yaml, namespace: auth}
+  - 'shared/**/*.yaml'
+```
+
+```yaml
+# config/auth/schema.yaml
+parameters:
+  social_login: {type: bool, default: false}
+```
+
+```yaml
+# config/shared/support.yaml
+parameters:
+  help_url: {type: string, default: 'https://example.com/help'}
+```
+
+```yaml
+# config/prod.yaml
+imports:
+  - {path: auth/prod.yaml, namespace: auth}
+```
+
+```yaml
+# config/auth/prod.yaml
+conditions:
+  staff:
+    all:
+      - {field: user.email, endsWith: '@example.com'}
+      - {field: user.email, notContains: '+test'}
+values:
+  social_login:
+    overrides:
+      - {when: staff, value: true}
+```
+
+Run the CLI against the entry points. The first evaluation returns
+`true` for `auth.social_login`. The second falls back to `false`.
+The unnamespaced `help_url` keeps its original key.
+
+```sh
+prod_cli() {
+  config_cli --schema config/schema.yaml --env config/prod.yaml "$@"
+}
+
+prod_cli validate
+prod_cli evaluate '{user: {email: "alex@example.com"}}'
+prod_cli evaluate '{user: {email: "alex+test@example.com"}}'
+prod_cli compile --out prod.bin
+prod_cli generate --out prod_values.dart
+```
+
+Import `prod_values.dart` and wrap the client that loaded `prod.bin`.
+
+```dart
+final values = ConfigValues(config);
+print(values.auth.socialLogin);
+print(config.getBool('auth.social_login'));
+final updates = values.auth.watchSocialLogin;
+```
+
+### Import and edit rules
+
+- Resolve each import relative to the file containing it. Modules can
+  import other modules. Glob matches load in sorted order. Unmatched
+  patterns, repeated files, cycles and duplicate keys in a section fail
+  validation.
+- Namespaces compose. A `login` module under `auth` produces keys like
+  `auth.login.enabled`. Adding a namespace changes runtime keys. Omit it
+  when moving existing parameters without renaming them.
+- Environment modules can declare conditions, experiments and values.
+  A short `when` or `experiment` name resolves in the current namespace
+  first, then at the root. Use a qualified name for another namespace.
+  Attribute paths such as `user.email` stay unchanged.
+- The CLI edits existing entries in their declaring file. New entries
+  go in the root by default. Use `--module` with an already imported
+  file, relative to the schema or environment entry point.
+
+```sh
+prod_cli define max_attempts int 3 --module auth/schema.yaml
+prod_cli set auth.max_attempts 5 --module auth/prod.yaml
+prod_cli set auth.max_attempts 6
+prod_cli validate
+```
+
+Regenerate bindings after schema edits and recompile each affected
+environment. The app only needs one binary per environment.
 
 ## Persist the active config
 

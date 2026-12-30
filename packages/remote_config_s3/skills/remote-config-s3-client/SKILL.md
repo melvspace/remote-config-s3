@@ -1,6 +1,6 @@
 ---
 name: remote-config-s3-client
-description: Integrate remote_config_s3 into a Dart or Flutter app. Use for fetching compiled configs, evaluating feature flags and experiments, watching values, verifying signatures, or restoring cached configs.
+description: Integrate remote_config_s3 into a Dart or Flutter app. Use for fetching compiled configs, evaluating feature flags and experiments, using namespaced getters and streams, verifying signatures, or restoring cached configs.
 ---
 
 # Use remote_config_s3 in an app
@@ -54,6 +54,22 @@ Prefer existing generated getters when available. Otherwise use
 
 `config.watch<bool>('new_ui')` emits the current value and distinct updates.
 Use `config.changes` for the whole resolved map. Cancel owned subscriptions.
+
+## Consume modular configs
+
+Imports are compiled into one binary per environment. Load it once. For a
+schema module imported as `auth`, read its `social_login` flag with
+`ConfigValues(config).auth.socialLogin` or `config.get<bool>('auth.social_login')`.
+The corresponding streams are `values.auth.watchSocialLogin` and
+`config.watch<bool>('auth.social_login')`. Use qualified experiment names
+such as `config.variant('auth.login_flow')`. Only explicit import namespaces
+create nested bindings. Regenerate from the root schema after changes.
+
+Keep targeting attributes independent of the namespace. For a rule on
+`user.email`, pass `{'user': {'email': 'alex@example.com'}}`. Literal and
+regex checks are case-sensitive. Missing or non-string attributes fail
+even `notContains` and `notMatches`. Test those cases when a signed-out
+user has no email.
 
 ## Persist explicitly
 
