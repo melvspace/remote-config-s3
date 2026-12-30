@@ -1,7 +1,10 @@
 import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:pub_semver/pub_semver.dart';
+
+part 'attribute_schema.dart';
 
 typedef Attributes = Map<String, Object>;
 typedef Evaluation = ({Attributes attributes, DateTime now});
@@ -56,6 +59,31 @@ Object? Function(Attributes) _lookup(String field) {
   };
 }
 
+bool _operand(Object? value) {
+  if (value is List) return value.every(_operand);
+
+  if (value is Map) {
+    return value.keys.every((key) => key is String) &&
+        value.values.every(_operand);
+  }
+
+  return scalar(value);
+}
+
+bool _sameKind(Object? a, Object? b) =>
+    (a is num && b is num) ||
+    (a is String && b is String) ||
+    (a is bool && b is bool) ||
+    (a is List && b is List) ||
+    (a is Map && b is Map);
+
+int? _length(Object? value) => switch (value) {
+  String text => text.length,
+  List list => list.length,
+  Map map => map.length,
+  _ => null,
+};
+
 double _bucket(String name, String id) {
   final hash = sha256.convert(utf8.encode(jsonEncode([name, id]))).bytes;
 
@@ -69,7 +97,11 @@ class WeightedExperiment {
   final Set<String> variants;
 }
 
-WeightedExperiment experiment(String name, Object? source) {
+WeightedExperiment experiment(
+  String name,
+  Object? source,
+  AttributeSchema? schema,
+) {
   final node = mapping(source, name);
   checkFields(node, {'field', 'variants'});
 
@@ -81,6 +113,13 @@ WeightedExperiment experiment(String name, Object? source) {
       '$name requires an ID field and at least two variants',
     );
   }
+
+  schema?._validate(
+    name,
+    field,
+    'experiment',
+    null,
+  );
 
   final lookup = _lookup(field);
   final thresholds = <String, double>{};
@@ -122,8 +161,23 @@ Predicate condition(
   Object? source,
   Map<String, WeightedExperiment> experiments,
   Set<DateTime> boundaries,
+  AttributeSchema? schema,
 ) {
   final node = mapping(source, 'Condition $name');
+
+  Predicate child(Object? rule) => condition(
+    name,
+    rule,
+    experiments,
+    boundaries,
+    schema,
+  );
+
+  if (node.length == 1 && node.containsKey('not')) {
+    final test = child(node['not']);
+
+    return (context) => !test(context);
+  }
 
   if (node.containsKey('experiment')) {
     checkFields(node, {'experiment', 'variant'});
@@ -146,16 +200,7 @@ Predicate condition(
       throw FormatException('$name.$group requires a nonempty list');
     }
 
-    final tests = children
-        .map(
-          (item) => condition(
-            name,
-            item,
-            experiments,
-            boundaries,
-          ),
-        )
-        .toList();
+    final tests = children.map(child).toList();
 
     return group == 'all'
         ? (attrs) => tests.every((test) => test(attrs))
@@ -206,11 +251,134 @@ Predicate condition(
   final op = node.keys.firstWhere((key) => key != 'field');
   final target = node[op];
 
+  final declaration = schema?._validate(
+    name,
+    field,
+    op,
+    target,
+  );
+
   switch (op) {
-    case 'eq' when scalar(target):
-      return (attrs) => read(attrs) == target;
-    case 'in' when target is List && target.isNotEmpty && target.every(scalar):
-      return (attrs) => target.contains(read(attrs));
+    case 'exists' when target is bool:
+      return (context) => (read(context) != null) == target;
+    case 'eq' || 'neq' when _operand(target):
+      return (context) {
+        final value = read(context);
+
+        return _sameKind(value, target) &&
+            const DeepCollectionEquality().equals(value, target) ==
+                (op == 'eq');
+      };
+    case 'in' || 'notIn'
+        when target is List && target.isNotEmpty && target.every(_operand):
+      return (context) {
+        final value = read(context);
+
+        if (!target.any((item) => _sameKind(value, item))) return false;
+
+        final found = target.any(
+          (item) => const DeepCollectionEquality().equals(value, item),
+        );
+
+        return found == (op == 'in');
+      };
+    case 'isEmpty' when target is bool:
+      return (context) {
+        final size = _length(read(context));
+
+        return size != null && (size == 0) == target;
+      };
+    case 'hasKey' when target is String && target.isNotEmpty:
+      return (context) {
+        final value = read(context);
+
+        return value is Map && value.containsKey(target);
+      };
+    case 'length':
+      final rule = mapping(target, '$name.length');
+
+      if (rule.length != 1 ||
+          !const {
+            'eq',
+            'neq',
+            'gt',
+            'gte',
+            'lt',
+            'lte',
+          }.contains(rule.keys.single) ||
+          rule.values.single is! int ||
+          rule.values.single < 0) {
+        throw FormatException('Invalid length comparison for $name');
+      }
+
+      final comparison = rule.keys.single;
+      final size = rule.values.single as int;
+
+      return (context) {
+        final length = _length(read(context));
+
+        return length != null && compare(comparison, length.compareTo(size));
+      };
+    case 'containsAny' || 'containsAll' || 'containsNone'
+        when target is List && target.isNotEmpty && target.every(_operand):
+      return (context) {
+        final value = read(context);
+
+        if (value is! List) return false;
+
+        bool contains(Object? item) => value.any(
+          (entry) => const DeepCollectionEquality().equals(entry, item),
+        );
+
+        return switch (op) {
+          'containsAll' => target.every(contains),
+          'containsNone' => !target.any(contains),
+          _ => target.any(contains),
+        };
+      };
+    case 'some' || 'every' || 'none':
+      final itemSchema = declaration == null
+          ? null
+          : AttributeSchema._(
+              'object',
+              properties: {'item': declaration.items!},
+            );
+      final test = condition(
+        name,
+        target,
+        const {},
+        boundaries,
+        itemSchema,
+      );
+
+      return (context) {
+        final value = read(context);
+
+        if (value is! List) return false;
+
+        bool matches(Object? item) =>
+            item != null &&
+            test((attributes: {'item': item}, now: context.now));
+
+        return switch (op) {
+          'every' => value.every(matches),
+          'none' => !value.any(matches),
+          _ => value.any(matches),
+        };
+      };
+    case 'between'
+        when target is List &&
+            target.length == 2 &&
+            target.every((n) => n is num && n.isFinite) &&
+            target.first <= target.last:
+      final low = target.first as num;
+      final high = target.last as num;
+
+      return (context) {
+        final value = read(context);
+
+        return value is num && value >= low && value <= high;
+      };
     case 'contains' when target is String:
       return stringTest((value) => value.contains(target));
     case 'notContains' when target is String:
@@ -247,7 +415,8 @@ Predicate condition(
             'versionGte' ||
             'versionLt' ||
             'versionLte' ||
-            'versionEq'
+            'versionEq' ||
+            'versionNeq'
         when target is String:
       final version = Version.parse(target);
       final comparison = op.substring(7).toLowerCase();
@@ -274,5 +443,6 @@ bool compare(String op, int order) => switch (op) {
   'lt' => order < 0,
   'lte' => order <= 0,
   'eq' => order == 0,
+  'neq' => order != 0,
   _ => throw ArgumentError.value(op),
 };

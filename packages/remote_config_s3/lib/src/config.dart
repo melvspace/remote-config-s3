@@ -53,7 +53,7 @@ Uint8List compileConfig({
 }) {
   final spec = mapping(schema, 'schema');
   final env = mapping(environment, 'environment');
-  checkFields(spec, {'parameters'});
+  checkFields(spec, {'parameters', 'attributes'});
   checkFields(env, {'experiments', 'conditions', 'values'});
 
   final parameters = mapping(spec['parameters'], 'parameters');
@@ -104,7 +104,12 @@ Uint8List compileConfig({
     'conditions': env.containsKey('conditions') ? env['conditions'] : {},
     'values': compiled,
   };
-  ConfigSnapshot._parse(data);
+  ConfigSnapshot._parse(
+    data,
+    attributes: spec.containsKey('attributes')
+        ? AttributeSchema(spec['attributes'])
+        : null,
+  );
 
   return encodeBinary(data);
 }
@@ -140,14 +145,27 @@ final class ConfigSnapshot {
   factory ConfigSnapshot.decode(Uint8List bytes, {Uint8List? publicKey}) =>
       ConfigSnapshot._parse(decodeBinary(verifyConfig(bytes, publicKey)));
 
-  factory ConfigSnapshot._parse(Object? source) {
+  factory ConfigSnapshot._parse(
+    Object? source, {
+    AttributeSchema? attributes,
+  }) {
     final data = mapping(source, 'config');
     checkFields(data, {'experiments', 'conditions', 'values'});
 
-    final experiments = mapping(
-      data.containsKey('experiments') ? data['experiments'] : {},
-      'experiments',
-    ).map((name, node) => MapEntry(name, experiment(name, node)));
+    final experiments =
+        mapping(
+          data.containsKey('experiments') ? data['experiments'] : {},
+          'experiments',
+        ).map(
+          (name, node) => MapEntry(
+            name,
+            experiment(
+              name,
+              node,
+              attributes,
+            ),
+          ),
+        );
 
     final boundaries = <DateTime>{};
     final conditions =
@@ -162,6 +180,7 @@ final class ConfigSnapshot {
               node,
               experiments,
               boundaries,
+              attributes,
             ),
           ),
         );
