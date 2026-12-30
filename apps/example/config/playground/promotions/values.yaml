@@ -1,0 +1,12 @@
+conditions:
+  launch_offer:
+    field: country
+    in: [FR, DE]
+values:
+  welcome:
+    overrides:
+      - {when: pro, value: Welcome to Pro}
+      - {when: launch_offer, value: Try Pro today}
+  discount:
+    overrides:
+      - {when: launch_offer, value: 0.25}

@@ -11,7 +11,7 @@ const signedAsset = 'config/showcase.bin';
 final cacheProvider = Provider<ConfigCache>((ref) => _PreferencesCache());
 
 class _PreferencesCache implements ConfigCache {
-  static const _key = 'signed-workspace-demo-v2';
+  static const _key = 'signed-workspace-demo-v3';
   late final _storage = SharedPreferencesAsync();
 
   @override

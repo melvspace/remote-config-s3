@@ -46,7 +46,7 @@ class _Workspace extends ConsumerStatefulWidget {
 }
 
 class _WorkspaceState extends ConsumerState<_Workspace> {
-  late final _values = ConfigValues(widget.config);
+  late final _values = ConfigValues(widget.config).workspace;
   late final _hero = _values.watchHero;
   String _user = 'user-6';
   String? _message;
@@ -191,7 +191,7 @@ class _WorkspaceState extends ConsumerState<_Workspace> {
         ),
         const SizedBox(height: 8),
         const Text(
-          'ConfigValues.watchHero streams the object. ConfigValues.shortcuts reads the array.',
+          'workspace.watchHero streams the header. workspace.shortcuts reads the list.',
         ),
       ],
       const Divider(height: 32),

@@ -1,13 +1,2 @@
-parameters:
-  welcome:
-    type: string
-    default: Welcome back
-  export_limit:
-    type: int
-    default: 10
-  smart_search:
-    type: bool
-    default: false
-  discount:
-    type: double
-    default: 0.0
+imports:
+  - playground/*/schema.yaml

@@ -1,0 +1,7 @@
+parameters:
+  welcome:
+    type: string
+    default: Welcome back
+  discount:
+    type: double
+    default: 0.0

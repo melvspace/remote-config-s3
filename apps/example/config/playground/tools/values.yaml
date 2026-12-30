@@ -1,0 +1,14 @@
+conditions:
+  early_access:
+    all:
+      - {field: version, versionGte: "2.0.0"}
+      - any:
+          - {field: user.plan, eq: pro}
+          - {field: userId, rollout: 50}
+values:
+  export_limit:
+    overrides:
+      - {when: pro, value: 100}
+  smart_search:
+    overrides:
+      - {when: early_access, value: true}

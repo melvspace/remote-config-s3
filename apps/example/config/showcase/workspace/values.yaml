@@ -1,0 +1,15 @@
+conditions:
+  focused:
+    experiment: workspace
+    variant: focus
+values:
+  hero:
+    overrides:
+      - when: focused
+        value:
+          title: Focus mode
+          subtitle: Keep today’s work in sight.
+  shortcuts:
+    overrides:
+      - when: focused
+        value: [Today, Tasks, Calendar]

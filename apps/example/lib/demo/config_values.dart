@@ -5,17 +5,27 @@ final class ConfigValues {
 
   final RemoteConfig _config;
 
-  Map<String, Object?>? get hero => _config.get<Map<String, Object?>>("hero");
-
-  Stream<Map<String, Object?>?> get watchHero =>
-      _config.watch<Map<String, Object?>>("hero");
-
-  List<Object?>? get shortcuts => _config.get<List<Object?>>("shortcuts");
-
-  Stream<List<Object?>?> get watchShortcuts =>
-      _config.watch<List<Object?>>("shortcuts");
+  ConfigValuesWorkspace get workspace => ConfigValuesWorkspace(_config);
 
   bool? get offerLive => _config.get<bool>("offer_live");
 
   Stream<bool?> get watchOfferLive => _config.watch<bool>("offer_live");
+}
+
+final class ConfigValuesWorkspace {
+  const ConfigValuesWorkspace(this._config);
+
+  final RemoteConfig _config;
+
+  Map<String, Object?>? get hero =>
+      _config.get<Map<String, Object?>>("workspace.hero");
+
+  Stream<Map<String, Object?>?> get watchHero =>
+      _config.watch<Map<String, Object?>>("workspace.hero");
+
+  List<Object?>? get shortcuts =>
+      _config.get<List<Object?>>("workspace.shortcuts");
+
+  Stream<List<Object?>?> get watchShortcuts =>
+      _config.watch<List<Object?>>("workspace.shortcuts");
 }
