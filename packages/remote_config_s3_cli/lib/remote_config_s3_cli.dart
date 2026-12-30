@@ -286,10 +286,29 @@ void _execute(
     case ['define', final name, final type, ...final rest]
         when rest.length <= 1:
       final (spec, key) = edit('parameters', name);
-      spec.editor.update(
-        ['parameters', key],
-        {'type': type, if (rest.isNotEmpty) 'default': _argument(rest.single)},
-      );
+      final previous = spec.data['parameters'][key];
+
+      if (previous is Map && previous.containsKey('metadata')) {
+        spec.editor.update(['parameters', key, 'type'], type);
+
+        if (rest.isNotEmpty) {
+          spec.editor.update(
+            ['parameters', key, 'default'],
+            _argument(rest.single),
+          );
+        } else if (previous.containsKey('default')) {
+          spec.editor.remove(['parameters', key, 'default']);
+        }
+      } else {
+        spec.editor.update(
+          ['parameters', key],
+          {
+            'type': type,
+            if (rest.isNotEmpty) 'default': _argument(rest.single),
+          },
+        );
+      }
+
       save(spec);
     case ['condition' || 'experiment', final name, final expression]:
       final section = '${words.first}s';

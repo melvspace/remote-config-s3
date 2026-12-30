@@ -65,7 +65,11 @@ Uint8List compileConfig({
   for (final entry in parameters.entries) {
     final key = entry.key;
     final declaration = mapping(entry.value, key);
-    checkFields(declaration, {'type', 'default'});
+    checkFields(declaration, {'type', 'default', 'metadata'});
+
+    if (declaration.containsKey('metadata')) {
+      mapping(declaration['metadata'], '$key.metadata');
+    }
 
     final type = declaration['type'];
 

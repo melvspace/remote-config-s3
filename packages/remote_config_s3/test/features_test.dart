@@ -37,6 +37,29 @@ Uint8List sample({Object? condition, String title = 'Hello'}) => compileConfig(
 );
 
 void main() {
+  test('parameter metadata is schema-only and must be a mapping', () {
+    final parameter = <String, Object?>{'type': 'int', 'default': 2};
+
+    Uint8List compile() => compileConfig(
+      schema: {
+        'parameters': {'limit': parameter},
+      },
+      environment: {'values': {}},
+    );
+
+    final original = compile();
+    parameter['metadata'] = {
+      'custom': {
+        'options': [true, null, 'other'],
+      },
+    };
+
+    expect(compile(), orderedEquals(original));
+
+    parameter['metadata'] = 'invalid';
+    expect(compile, throwsFormatException);
+  });
+
   for (final (op, operand, match, miss) in [
     ('contains', '.A', 'pre.Apost', 'preXApost'),
     ('notContains', '.A', 'pre.apost', 'pre.Apost'),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:remote_config_s3/remote_config_s3.dart';
+import 'package:remote_config_s3_cli/modules.dart';
 import 'package:remote_config_s3_cli/remote_config_s3_cli.dart';
 import 'package:test/test.dart';
 
@@ -37,6 +38,42 @@ void main() {
   File yaml(String path, String content) => File('${dir.path}/$path')
     ..createSync(recursive: true)
     ..writeAsStringSync(content);
+
+  test('define preserves metadata in imported parameters', () {
+    schema.writeAsStringSync('imports: [{path: auth.yaml, namespace: auth}]');
+    values.writeAsStringSync('values: {}');
+    yaml('auth.yaml', '''
+parameters:
+  limit:
+    type: int
+    default: 1
+    metadata:
+      custom: {tags: [a, b]}
+''');
+
+    cli(['define', 'auth.limit', 'int']);
+    final withoutDefault = Modules(schema, schema: true).merge();
+    expect(
+      withoutDefault['parameters']!['auth.limit'],
+      isNot(contains('default')),
+    );
+
+    cli(['define', 'auth.limit', 'int', '2']);
+    final merged = Modules(schema, schema: true).merge();
+
+    expect(merged['parameters']!['auth.limit'], {
+      'type': 'int',
+      'default': 2,
+      'metadata': {
+        'custom': {
+          'tags': ['a', 'b'],
+        },
+      },
+    });
+
+    cli(['generate']);
+    expect(output.readAsStringSync(), isNot(contains('custom')));
+  });
 
   test('nested namespaces and glob imports compile to standalone bytes', () {
     schema.writeAsStringSync('''
