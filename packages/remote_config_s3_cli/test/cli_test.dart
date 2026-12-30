@@ -101,6 +101,52 @@ void main() {
     expect(snapshot.evaluate(), {'welcome': 'Hi', 'new_ui': true});
   });
 
+  test('compiles combined string conditions on nested fields', () {
+    cli([
+      'condition',
+      'preview',
+      '{all: [{field: user.tag, contains: beta}, '
+          '{field: user.tag, notContains: internal}]}',
+    ]);
+    cli(['override', 'welcome', 'preview', 'Preview']);
+    cli(['compile']);
+
+    final config = RemoteConfig()..loadBytes(output.readAsBytesSync());
+    addTearDown(config.dispose);
+
+    config.setAttributes({
+      'user': {'tag': 'ios-beta'},
+    });
+    expect(config.getString('welcome'), 'Preview');
+
+    config.setAttributes({
+      'user': {'tag': 'ios-beta-internal'},
+    });
+    expect(config.getString('welcome'), 'Hello');
+  });
+
+  test('preserves regex escapes and anchors through YAML and binary', () {
+    cli([
+      'condition',
+      'release',
+      r"{field: app.build, matches: '^release-\d+$'}",
+    ]);
+    cli(['override', 'welcome', 'release', 'Released']);
+    cli(['compile']);
+
+    final snapshot = ConfigSnapshot.decode(output.readAsBytesSync());
+
+    String welcome(String build) =>
+        snapshot.evaluate({
+              'app': {'build': build},
+            })['welcome']
+            as String;
+
+    expect(welcome('release-42'), 'Released');
+    expect(welcome('release-42-beta'), 'Hello');
+    expect(welcome('pre-release-42'), 'Hello');
+  });
+
   test('evaluate traverses nested YAML before literal dotted keys', () {
     cli([
       'condition',

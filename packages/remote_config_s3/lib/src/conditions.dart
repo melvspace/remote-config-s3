@@ -195,6 +195,14 @@ Predicate condition(
 
   Object? read(Evaluation context) => lookup(context.attributes);
 
+  Predicate stringTest(bool Function(String) matches) {
+    return (context) {
+      final value = read(context);
+
+      return value is String && matches(value);
+    };
+  }
+
   final op = node.keys.firstWhere((key) => key != 'field');
   final target = node[op];
 
@@ -203,6 +211,22 @@ Predicate condition(
       return (attrs) => read(attrs) == target;
     case 'in' when target is List && target.isNotEmpty && target.every(scalar):
       return (attrs) => target.contains(read(attrs));
+    case 'contains' when target is String:
+      return stringTest((value) => value.contains(target));
+    case 'notContains' when target is String:
+      return stringTest((value) => !value.contains(target));
+    case 'startsWith' when target is String:
+      return stringTest((value) => value.startsWith(target));
+    case 'endsWith' when target is String:
+      return stringTest((value) => value.endsWith(target));
+    case 'matches' || 'notMatches' when target is String:
+      final pattern = RegExp(target);
+
+      return stringTest(
+        op == 'matches'
+            ? pattern.hasMatch
+            : (value) => !pattern.hasMatch(value),
+      );
     case 'rollout' when target is num && target >= 0 && target <= 100:
       return (attrs) {
         final id = read(attrs);

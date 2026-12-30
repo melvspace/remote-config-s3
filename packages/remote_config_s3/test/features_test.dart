@@ -37,6 +37,48 @@ Uint8List sample({Object? condition, String title = 'Hello'}) => compileConfig(
 );
 
 void main() {
+  for (final (op, operand, match, miss) in [
+    ('contains', '.A', 'pre.Apost', 'preXApost'),
+    ('notContains', '.A', 'pre.apost', 'pre.Apost'),
+    ('startsWith', '.A', '.Apost', 'pre.A'),
+    ('endsWith', '.A', 'pre.A', '.Apost'),
+    ('matches', r'v\d+', 'app-v12-beta', 'app-V12-beta'),
+    ('notMatches', r'v\d+', 'app-vx', 'app-v12-beta'),
+  ]) {
+    test(
+      '$op checks strings and skips missing or non-string fields',
+      () {
+        final bytes = sample(condition: {'field': 'label', op: operand});
+        final snapshot = ConfigSnapshot.decode(bytes);
+
+        expect(snapshot.evaluate({'label': match})['title'], 'Live');
+        expect(snapshot.evaluate({'label': miss})['title'], 'Hello');
+        expect(snapshot.evaluate()['title'], 'Hello');
+        expect(snapshot.evaluate({'label': 42})['title'], 'Hello');
+        expect(
+          snapshot.evaluate({
+            'label': ['.A'],
+          })['title'],
+          'Hello',
+        );
+      },
+    );
+
+    test('$op rejects non-string operands at compile time', () {
+      expect(
+        () => sample(condition: {'field': 'label', op: 42}),
+        throwsFormatException,
+      );
+    });
+  }
+
+  test('invalid regular expressions fail during compilation', () {
+    expect(
+      () => sample(condition: {'field': 'label', 'matches': '['}),
+      throwsFormatException,
+    );
+  });
+
   test(
     'signed configs require a pinned public key and reject tampering',
     () async {
