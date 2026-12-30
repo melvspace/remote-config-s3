@@ -29,3 +29,27 @@ final class ConfigValuesWorkspace {
   Stream<List<Object?>?> get watchShortcuts =>
       _config.watch<List<Object?>>("workspace.shortcuts");
 }
+
+final class ConfigAttributesUser {
+  const ConfigAttributesUser({
+    this.id,
+  });
+
+  final String? id;
+
+  Attributes toMap() => {
+    "id": ?id,
+  };
+}
+
+final class ConfigAttributes {
+  const ConfigAttributes({
+    this.user,
+  });
+
+  final ConfigAttributesUser? user;
+
+  Attributes toMap() => {
+    "user": ?user?.toMap(),
+  };
+}

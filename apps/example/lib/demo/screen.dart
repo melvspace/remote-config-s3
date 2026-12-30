@@ -61,9 +61,8 @@ class _WorkspaceState extends ConsumerState<_Workspace> {
 
   void _assign(String id) {
     _user = id;
-    widget.config.setAttributes({
-      'user': {'id': id},
-    });
+    final attributes = ConfigAttributes(user: ConfigAttributesUser(id: id));
+    widget.config.setAttributes(attributes.toMap());
   }
 
   Future<void> _run(Future<String> Function() action) async {

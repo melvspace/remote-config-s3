@@ -1,3 +1,9 @@
+attributes:
+  user:
+    type: object
+    properties:
+      id: {type: string}
+
 imports:
   - {path: showcase/workspace/schema.yaml, namespace: workspace}
 

@@ -1,2 +1,14 @@
+attributes:
+  user.plan:
+    type: string
+    description: Subscription plan, such as free or pro.
+  userId:
+    type: string
+    description: Stable user ID for percentage rollouts.
+  country: {type: string}
+  version:
+    type: string
+    description: Semantic version of the installed app.
+
 imports:
   - playground/*/schema.yaml
