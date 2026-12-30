@@ -9,6 +9,8 @@ executables:
   rc: rc
 dependencies:
   args: ^2.7.0
+  glob: ^2.2.0
+  path: ^1.9.0
   pinenacl: ^0.7.0
   yaml: ^3.1.0
   yaml_edit: ^2.2.0

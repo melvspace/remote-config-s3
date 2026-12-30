@@ -9,6 +9,7 @@ import 'package:yaml/yaml.dart';
 import 'package:yaml_edit/yaml_edit.dart';
 
 import 'generate.dart';
+import 'modules.dart';
 
 const _usage = '''
 rc <command> [options]
@@ -35,6 +36,11 @@ void run(List<String> arguments, {void Function(String) write = print}) {
   final parser = ArgParser()
     ..addOption('schema', defaultsTo: 'schema.yaml')
     ..addOption('env', defaultsTo: 'values.yaml')
+    ..addOption(
+      'module',
+      help:
+          'Imported YAML file for edits, relative to the schema or environment root.',
+    )
     ..addOption('out')
     ..addOption('sign-key')
     ..addFlag(
@@ -101,8 +107,32 @@ void run(List<String> arguments, {void Function(String) write = print}) {
     );
   }
 
+  final target = args.option('module');
+  final editing = const {
+    'define',
+    'condition',
+    'experiment',
+    'override',
+    'set',
+    'unset',
+    'remove',
+  }.contains(words.first);
+
+  if (target != null && !editing) {
+    throw const FormatException('--module requires an editing command');
+  }
+
   if (generateCode && words.length == 1) {
-    final code = generate(loadYaml(schema.readAsStringSync()));
+    final spec = Modules(schema, schema: true);
+
+    if (spec.files.containsKey(_canonicalPath(output))) {
+      throw const FormatException('Output would replace a schema module');
+    }
+
+    final code = generate(
+      spec.merge(),
+      namespaces: spec.namespaces,
+    );
     _write(output, utf8.encode(code));
 
     return;
@@ -140,32 +170,46 @@ values:
     return;
   }
 
+  var spec = Modules(schema, schema: true);
+  var values = Modules(env, schema: false);
+
+  Set<String> inputs() => {...spec.files.keys, ...values.files.keys};
+
   final locks = <RandomAccessFile>[];
 
   try {
-    if (const {
-      'define',
-      'condition',
-      'experiment',
-      'override',
-      'set',
-      'unset',
-      'remove',
-    }.contains(words.first)) {
-      // Atomic replacement changes the inode. Lock stable siblings in path order.
-      final paths = [schema, env].map(_canonicalPath).toList()..sort();
+    if (editing) {
+      // Lock shared modules in a stable order, then read the latest edits.
+      final paths = inputs().toList()..sort();
 
       for (final path in paths) {
         final lock = File('$path.rc.lock').openSync(mode: FileMode.append);
         locks.add(lock);
         lock.lockSync(FileLock.blockingExclusive);
       }
+
+      spec = Modules(schema, schema: true);
+      values = Modules(env, schema: false);
+
+      if (!paths.toSet().containsAll(inputs())) {
+        throw const FormatException(
+          'Imports changed during edit, retry the command',
+        );
+      }
+    }
+
+    if (inputs().contains(_canonicalPath(output)) ||
+        spec.files.keys.any(values.files.containsKey)) {
+      throw const FormatException(
+        'Schema, environment and output files must be distinct',
+      );
     }
 
     _execute(
       words,
-      schema,
-      env,
+      spec,
+      values,
+      target,
       output,
       write,
       seed,
@@ -179,23 +223,44 @@ values:
 
 void _execute(
   List<String> words,
-  File schema,
-  File env,
+  Modules schema,
+  Modules env,
+  String? target,
   File output,
   void Function(String) write,
   Uint8List? seed,
 ) {
-  final spec = YamlEditor(schema.readAsStringSync());
-  final values = YamlEditor(env.readAsStringSync());
-
   Uint8List compile() => compileConfig(
-    schema: loadYaml(spec.toString()),
-    environment: loadYaml(values.toString()),
+    schema: schema.merge(),
+    environment: env.merge(),
   );
 
-  void save(File file, YamlEditor editor) {
+  void save(Module module) {
     compile();
-    _write(file, utf8.encode(editor.toString()));
+    _write(module.file, utf8.encode(module.editor.toString()));
+  }
+
+  int ruleIndex(
+    Module module,
+    Map item,
+    String name,
+  ) {
+    final rules = item['overrides'] as List? ?? [];
+    final condition = env.conditionName(module, name);
+
+    return rules.indexWhere(
+      (rule) => env.conditionName(module, rule['when']) == condition,
+    );
+  }
+
+  (Module, String) edit(String section, String name) {
+    final modules = section == 'parameters' ? schema : env;
+
+    return modules.edit(
+      section,
+      name,
+      target,
+    );
   }
 
   switch (words) {
@@ -218,26 +283,29 @@ void _execute(
 
       final config = ConfigSnapshot.decode(compile());
       write(jsonEncode(config.evaluate(Attributes.from(raw))));
-    case ['define', final key, final type, ...final rest] when rest.length <= 1:
-      spec.update(
+    case ['define', final name, final type, ...final rest]
+        when rest.length <= 1:
+      final (spec, key) = edit('parameters', name);
+      spec.editor.update(
         ['parameters', key],
         {'type': type, if (rest.isNotEmpty) 'default': _argument(rest.single)},
       );
-      save(schema, spec);
+      save(spec);
     case ['condition' || 'experiment', final name, final expression]:
       final section = '${words.first}s';
 
-      if (!loadYaml(values.toString()).containsKey(section)) {
-        values.update([section], {});
-      }
-
-      values.update([section, name], _argument(expression));
-      save(env, values);
-    case ['set', final key, final value]:
+      final (module, local) = edit(section, name);
+      module.editor.update([section, local], _argument(expression));
+      save(module);
+    case ['set', final parameter, final value]:
+      final (module, key) = edit('values', parameter);
+      final values = module.editor;
       _ensureValue(values, key);
       values.update(['values', key, 'base'], _argument(value));
-      save(env, values);
-    case ['override', final key, final name, final value]:
+      save(module);
+    case ['override', final parameter, final name, final value]:
+      final (module, key) = edit('values', parameter);
+      final values = module.editor;
       _ensureValue(values, key);
       final path = ['values', key, 'overrides'];
       final item = values.parseAt(['values', key]).value as Map;
@@ -246,7 +314,11 @@ void _execute(
       if (!item.containsKey('overrides')) {
         values.update(path, [rule]);
       } else {
-        final index = _ruleIndex(item, name);
+        final index = ruleIndex(
+          module,
+          item,
+          name,
+        );
 
         if (index < 0) {
           values.appendToList(path, rule);
@@ -255,10 +327,16 @@ void _execute(
         }
       }
 
-      save(env, values);
-    case ['unset', final key, final name]:
+      save(module);
+    case ['unset', final parameter, final name]:
+      final (module, key) = edit('values', parameter);
+      final values = module.editor;
       final item = values.parseAt(['values', key]).value as Map;
-      final index = _ruleIndex(item, name);
+      final index = ruleIndex(
+        module,
+        item,
+        name,
+      );
 
       if (index < 0) throw FormatException('Missing override $name on $key');
 
@@ -270,8 +348,10 @@ void _execute(
         values.remove(['values', key, 'overrides', index]);
       }
 
-      save(env, values);
-    case ['unset', final key]:
+      save(module);
+    case ['unset', final parameter]:
+      final (module, key) = edit('values', parameter);
+      final values = module.editor;
       final item = values.parseAt(['values', key]).value as Map;
       final rules = item['overrides'] as List? ?? [];
 
@@ -281,13 +361,16 @@ void _execute(
         values.remove(['values', key, 'base']);
       }
 
-      save(env, values);
-    case ['remove', 'parameter', final key]:
-      spec.remove(['parameters', key]);
-      save(schema, spec);
+      save(module);
+    case ['remove', 'parameter', final name]:
+      final (spec, key) = edit('parameters', name);
+      spec.editor.remove(['parameters', key]);
+      save(spec);
     case ['remove', 'condition' || 'experiment', final name]:
-      values.remove(['${words[1]}s', name]);
-      save(env, values);
+      final section = '${words[1]}s';
+      final (module, local) = edit(section, name);
+      module.editor.remove([section, local]);
+      save(module);
     default:
       throw const FormatException(
         'Invalid arguments. Run rc --help for usage.',
@@ -302,12 +385,6 @@ String _canonicalPath(File file) {
   if (file.existsSync()) return file.resolveSymbolicLinksSync();
 
   return file.absolute.uri.normalizePath().toFilePath();
-}
-
-int _ruleIndex(Map item, String name) {
-  final rules = item['overrides'] as List? ?? [];
-
-  return rules.indexWhere((rule) => rule['when'] == name);
 }
 
 void _ensureValue(YamlEditor editor, String key) {

@@ -12,55 +12,106 @@ const _types = {
   'json': 'Object',
 };
 
-String generate(Object? schema) {
-  compileConfig(schema: schema, environment: {'values': {}});
-  final parameters = (schema as Map)['parameters'] as Map;
-  final names = <String>{};
-  final result = StringBuffer('''
-import 'package:remote_config_s3/remote_config_s3.dart';
+String _capitalize(String word) => word[0].toUpperCase() + word.substring(1);
 
-final class ConfigValues {
-  const ConfigValues(this._config);
+String _getter(String key) {
+  final words = RegExp(
+    '[A-Za-z0-9]+',
+  ).allMatches(key).map((m) => m[0]!).toList();
 
-  final RemoteConfig _config;
-''');
-
-  for (final entry in parameters.entries) {
-    final key = entry.key as String;
-    final words = RegExp(
-      '[A-Za-z0-9]+',
-    ).allMatches(key).map((m) => m[0]!).toList();
-
-    if (words.isEmpty)
-      throw FormatException('Cannot generate a getter for $key');
-
-    String capitalize(String word) => word[0].toUpperCase() + word.substring(1);
-
-    var name = words.first + words.skip(1).map(capitalize).join();
-
-    if (RegExp('^[0-9]').hasMatch(name) || _reserved.contains(name)) {
-      name = 'value${capitalize(name)}';
-    }
-
-    final stream = 'watch${capitalize(name)}';
-
-    if (!names.add(name) || !names.add(stream)) {
-      throw FormatException('Conflicting generated name for $key');
-    }
-
-    final literal = jsonEncode(key).replaceAll(r'$', r'\$');
-    final type = _types[entry.value['type']]!;
-
-    result
-      ..writeln()
-      ..writeln('  $type? get $name => _config.get<$type>($literal);')
-      ..writeln()
-      ..writeln(
-        '  Stream<$type?> get $stream => _config.watch<$type>($literal);',
-      );
+  if (words.isEmpty) {
+    throw FormatException('Cannot generate a getter for $key');
   }
 
-  return (result..writeln('}')).toString();
+  final name = words.first + words.skip(1).map(_capitalize).join();
+
+  if (RegExp('^[0-9]').hasMatch(name) || _reserved.contains(name)) {
+    return 'value${_capitalize(name)}';
+  }
+
+  return name;
+}
+
+String generate(Object? schema, {Map<String, String> namespaces = const {}}) {
+  compileConfig(schema: schema, environment: {'values': {}});
+  final parameters = (schema as Map)['parameters'] as Map;
+  final groups = <String, List<String>>{'': []};
+  final children = <String, Set<String>>{};
+
+  for (final key in parameters.keys.cast<String>()) {
+    final prefix = namespaces[key] ?? '';
+    var parent = '';
+
+    for (final part in prefix.split('.').where((part) => part.isNotEmpty)) {
+      (children[parent] ??= {}).add(part);
+      parent += '$part.';
+      groups.putIfAbsent(parent, () => []);
+    }
+
+    groups[prefix]!.add(key);
+  }
+
+  final result = StringBuffer(
+    "import 'package:remote_config_s3/remote_config_s3.dart';\n",
+  );
+  final classes = <String>{};
+
+  String className(String prefix) => prefix.isEmpty
+      ? 'ConfigValues'
+      : 'ConfigValues${_capitalize(_getter(prefix))}';
+
+  for (final MapEntry(key: prefix, value: keys) in groups.entries) {
+    final typeName = className(prefix);
+    final names = <String>{typeName};
+
+    if (!classes.add(typeName)) {
+      throw FormatException('Conflicting generated class for $prefix');
+    }
+
+    result.writeln('''
+
+final class $typeName {
+  const $typeName(this._config);
+
+  final RemoteConfig _config;''');
+
+    for (final child in children[prefix] ?? const <String>{}) {
+      final name = _getter(child);
+      final type = className('$prefix$child.');
+
+      if (!names.add(name)) {
+        throw FormatException('Conflicting generated namespace $prefix$child');
+      }
+
+      result
+        ..writeln()
+        ..writeln('  $type get $name => $type(_config);');
+    }
+
+    for (final key in keys) {
+      final name = _getter(key.substring(prefix.length));
+      final stream = 'watch${_capitalize(name)}';
+
+      if (!names.add(name) || !names.add(stream)) {
+        throw FormatException('Conflicting generated name for $key');
+      }
+
+      final literal = jsonEncode(key).replaceAll(r'$', r'\$');
+      final type = _types[parameters[key]['type']]!;
+
+      result
+        ..writeln()
+        ..writeln('  $type? get $name => _config.get<$type>($literal);')
+        ..writeln()
+        ..writeln(
+          '  Stream<$type?> get $stream => _config.watch<$type>($literal);',
+        );
+    }
+
+    result.writeln('}');
+  }
+
+  return result.toString();
 }
 
 final _reserved =

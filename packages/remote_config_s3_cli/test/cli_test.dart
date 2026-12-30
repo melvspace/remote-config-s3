@@ -34,6 +34,147 @@ void main() {
 
   tearDown(() => dir.deleteSync(recursive: true));
 
+  File yaml(String path, String content) => File('${dir.path}/$path')
+    ..createSync(recursive: true)
+    ..writeAsStringSync(content);
+
+  test('nested namespaces and glob imports compile to standalone bytes', () {
+    schema.writeAsStringSync('''
+imports:
+  - {path: auth/schema.yaml, namespace: auth}
+  - 'shared/**/*.yaml'
+''');
+    yaml('auth/schema.yaml', '''
+imports:
+  - {path: login.yaml, namespace: login}
+''');
+    yaml('auth/login.yaml', 'parameters: {social_login: {type: bool}}');
+    yaml('shared/other/foo.yaml', 'parameters: {foo: {type: int, default: 1}}');
+    yaml('shared/bar.yaml', 'parameters: {bar: {type: int, default: 2}}');
+    values.writeAsStringSync('''
+imports:
+  - {path: auth/env.yaml, namespace: auth}
+conditions:
+  staff: {field: staff, eq: true}
+''');
+    yaml('auth/env.yaml', '''
+imports:
+  - {path: prod.yaml, namespace: login}
+''');
+    yaml('auth/prod.yaml', '''
+experiments:
+  nav: {field: user.id, variants: {a: 0, b: 1}}
+conditions:
+  beta:
+    all:
+      - {experiment: nav, variant: b}
+      - {field: user.plan, eq: pro}
+values:
+  social_login:
+    base: false
+    overrides:
+      - {when: beta, value: true}
+      - {when: staff, value: true}
+''');
+    cli(['compile']);
+    final bytes = output.readAsBytesSync();
+    values.deleteSync();
+    cli(['generate']);
+    final code = output.readAsStringSync();
+    expect(code, contains('ConfigValuesAuth get auth'));
+    expect(code, contains('ConfigValuesAuthLogin get login'));
+    expect(code, contains('bool? get socialLogin'));
+    expect(code, contains('Stream<bool?> get watchSocialLogin'));
+    expect(code, contains('get<bool>("auth.login.social_login")'));
+
+    Directory('${dir.path}/auth').deleteSync(recursive: true);
+    final config = ConfigSnapshot.decode(bytes);
+    expect(config.evaluate(), {
+      'auth.login.social_login': false,
+      'foo': 1,
+      'bar': 2,
+    });
+    expect(config.evaluate({'staff': true})['auth.login.social_login'], isTrue);
+    expect(
+      config.evaluate({
+        'user': {'id': '123', 'plan': 'pro'},
+      })['auth.login.social_login'],
+      isTrue,
+    );
+  });
+
+  test('edits follow ownership and validate before replacing a module', () {
+    schema.writeAsStringSync('imports: [{path: auth.yaml, namespace: auth}]');
+    values.writeAsStringSync(
+      'imports: [{path: prod-auth.yaml, namespace: auth}]',
+    );
+    final spec = yaml('auth.yaml', 'parameters: {}');
+    final env = yaml('prod-auth.yaml', 'values: {}');
+    cli(['define', 'limit', 'int', '2', '--module', 'auth.yaml']);
+    cli(['define', 'auth.limit', 'int', '3']);
+    cli(['set', 'auth.limit', '4', '--module', 'prod-auth.yaml']);
+    cli(['set', 'auth.limit', '5']);
+    cli([
+      'condition',
+      'vip',
+      '{field: vip, eq: true}',
+      '--module',
+      'prod-auth.yaml',
+    ]);
+    cli(['override', 'auth.limit', 'vip', '9']);
+    cli(['override', 'auth.limit', 'auth.vip', '10']);
+    cli(['compile']);
+    final snapshot = ConfigSnapshot.decode(output.readAsBytesSync());
+    expect(snapshot.evaluate()['auth.limit'], 5);
+    expect(snapshot.evaluate({'vip': true})['auth.limit'], 10);
+
+    final original = spec.readAsStringSync();
+    expect(() => cli(['define', 'auth.limit', 'bool']), throwsFormatException);
+    expect(spec.readAsStringSync(), original);
+    expect(
+      () => cli(['define', 'x', 'int', '--module', 'absent.yaml']),
+      throwsFormatException,
+    );
+
+    cli(['unset', 'auth.limit', 'vip']);
+    cli(['unset', 'auth.limit']);
+    cli(['remove', 'condition', 'auth.vip']);
+    cli(['remove', 'parameter', 'auth.limit']);
+    expect(spec.readAsStringSync(), isNot(contains('limit')));
+    expect(env.readAsStringSync(), isNot(contains('vip')));
+    expect(schema.readAsStringSync(), isNot(contains('parameters')));
+    expect(values.readAsStringSync(), isNot(contains('values')));
+  });
+
+  test(
+    'rejects duplicate keys, cycles, unmatched globs and output aliases',
+    () {
+      schema.writeAsStringSync('imports: [a.yaml, b.yaml]');
+      final a = yaml('a.yaml', 'parameters: {x: {type: int}}');
+      final b = yaml('b.yaml', a.readAsStringSync());
+      expect(
+        () => cli(['validate']),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            allOf(contains('a.yaml'), contains('b.yaml')),
+          ),
+        ),
+      );
+
+      b.writeAsStringSync('imports: [schema.yaml]');
+      expect(() => cli(['generate']), throwsFormatException);
+      b.writeAsStringSync("imports: ['missing/*.yaml']");
+      expect(() => cli(['generate']), throwsFormatException);
+      b.writeAsStringSync('parameters: {}');
+      output = a;
+      expect(() => cli(['generate']), throwsFormatException);
+      expect(() => cli(['compile']), throwsFormatException);
+      expect(a.readAsStringSync(), 'parameters: {x: {type: int}}');
+    },
+  );
+
   test('signs experiments and structured overrides for a pinned client', () {
     cli(['define', 'menu', 'object', '{tabs: [home]}']);
     cli(['experiment', 'nav', '{field: user.id, variants: {a: 0, b: 1}}']);
