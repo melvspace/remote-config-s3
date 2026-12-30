@@ -1,6 +1,6 @@
 ---
 name: remote-config-s3-cli-authoring
-description: Use remote_config_s3_cli to edit modular YAML schemas and environments, target users with string or regex conditions, validate overrides and experiments, compile or sign binaries, and generate Dart config bindings.
+description: Use remote_config_s3_cli to edit modular YAML schemas and environments, declare typed attributes, target nested objects and arrays, validate overrides and experiments, compile or sign binaries, and generate Dart config bindings.
 ---
 
 # Author remote_config_s3 configs
@@ -47,7 +47,8 @@ nonmatching inputs, including overlapping rules when order matters.
   `{before: "2030-01-01T00:00:00Z"}` require an explicit zone.
 - For a stable percentage use `{field: user.id, rollout: 10}`. To coordinate
   several parameters, define a shared experiment and reference its variant
-  from a named condition.
+  from a named condition. Declare the ID as a string first. For the starter
+  schema run `config_cli attribute user.id string` before using this example.
 
 ```yaml
 experiments:
@@ -63,6 +64,70 @@ values:
     overrides:
       - {when: focused, value: true}
 ```
+
+## Declare targeting inputs
+
+Inspect the app's input map before choosing paths. The SDK supplies no
+automatic fields. Keep `attributes` beside `parameters` in the schema.
+Omitting the section permits arbitrary paths. Even an empty section enables
+strict validation. When migrating, add all paths used by conditions and
+experiments across environments in one edit. CLI edits validate before saving.
+
+Use `string`, `bool`, `int` or `double` for leaves. Use `object` with
+`properties` and `array` with `items` recursively. Use dotted shorthand
+or an explicit object for each root. Avoid declaring both `user` and
+`user.id`. A dotted index declares a specific path. Use an explicit array
+for arbitrary indexes, list operators and generated Dart lists.
+
+```yaml
+attributes:
+  user.id: {type: string}
+  orders:
+    type: array
+    items:
+      type: object
+      properties:
+        paid: {type: bool}
+        total: {type: double}
+        tags: {type: array, items: {type: string}}
+```
+
+For individual edits use `config_cli attribute custom.level int` or
+`config_cli attribute custom.tags '{type: array, items: {type: string}}'`.
+A YAML declaration replaces the whole entry. Preserve any `description`
+and `metadata`. Remove references before `config_cli remove attribute PATH`.
+Module namespaces never prefix attribute paths. Declare shared paths once.
+
+## Match structured data
+
+Use `some` with one nested `all` when the same item must satisfy every
+test. Two separate `some` rules can match different orders.
+
+```yaml
+conditions:
+  paid_offer:
+    field: orders
+    some:
+      all:
+        - {field: item.paid, eq: true}
+        - {field: item.total, between: [10, 100]}
+        - {field: item.tags, containsAny: [beta, preview]}
+```
+
+- Inside `some`, `every` and `none`, use `item` for a scalar or `item.key`
+  for a property. A missing list fails all three. An empty list passes
+  `every` and `none`. Test a split match across two items.
+- Use `containsAny`, `containsAll` or `containsNone` with a nonempty list.
+  Reserve `contains` for substrings. Use `hasKey` for an object property.
+- Use `isEmpty: true` or `length: {gte: 2}` on strings, objects or arrays.
+  Length accepts `eq`, `neq`, `lt`, `lte`, `gt` or `gte` and a nonnegative integer.
+- `eq` and `neq` compare nested values including array order. `in` and
+  `notIn` compare against a nonempty list of candidates. Missing fields
+  fail these comparisons. `exists: false` matches missing or null values.
+  `not` negates a whole rule, including a failed missing-field lookup.
+- `between` includes both numeric endpoints. Use `versionNeq` for semantic
+  version inequality. Confirm deployed clients support any new operators
+  before publishing a binary that uses them.
 
 ## Match strings
 
@@ -102,7 +167,10 @@ imports:
 Run `config_cli generate --out config_values.dart` after schema changes if
 the app uses generated bindings. It generates `ConfigValues` with nullable
 getters and per-key streams such as `values.auth.socialLogin` and
-`values.auth.watchSocialLogin`. Regenerate instead of editing generated code.
+`values.auth.watchSocialLogin`. With declared attributes it also emits
+`ConfigAttributes`, nested classes and typed lists. Check the generated
+names and run the consuming app's analyzer and tests after changes.
+Regenerate instead of editing generated code.
 
 For signed releases use `config_cli compile --sign-key "$KEY_FILE" --out signed.bin`.
 The key file holds a base64-encoded 32-byte Ed25519 seed. Reuse the release

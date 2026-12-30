@@ -1,6 +1,6 @@
 ---
 name: remote-config-s3-client
-description: Integrate remote_config_s3 into a Dart or Flutter app. Use for fetching compiled configs, evaluating feature flags and experiments, using namespaced getters and streams, verifying signatures, or restoring cached configs.
+description: Integrate remote_config_s3 into a Dart or Flutter app. Use for fetching compiled configs, evaluating feature flags and experiments, supplying typed attributes and nested lists, using namespaced getters and streams, verifying signatures, or restoring cached configs.
 ---
 
 # Use remote_config_s3 in an app
@@ -40,12 +40,43 @@ Future<void> refresh(RemoteConfig config, Uri url) async {
   sources, including caches and fallback assets, must verify with that key.
   Keep signing seeds out of client code.
 
-## Resolve values
+## Supply targeting attributes
 
-Pass app fallbacks as `defaults` and targeting inputs as `attributes`.
-`setAttributes()` replaces the whole map. Include unchanged fields when
-updating a user. Use a stable nonempty string for the rollout or experiment
-ID. Read an assignment with `config.variant('workspace')`.
+Read the root schema and the generated file. The app supplies every input,
+including versions, IDs and custom data. Pass app fallbacks as `defaults`.
+Use a stable nonempty string for a rollout or experiment ID. Read an
+assignment with `config.variant('workspace')`.
+
+When the schema declares `attributes`, regenerate the bindings with the
+project's CLI command. Import the generated file alongside the SDK.
+For a `user.id` string and an array of `projects` with a string `role` and
+string list `tags`, construct the full input together.
+
+```dart
+const attributes = ConfigAttributes(
+  user: ConfigAttributesUser(id: 'user-42'),
+  projects: [
+    ConfigAttributesProjectsItem(role: 'owner', tags: ['beta']),
+  ],
+);
+
+config.setAttributes(attributes.toMap());
+```
+
+- Use `RemoteConfig(attributes: attributes.toMap())` at construction.
+  For schemas without declarations, pass a map of nested maps and lists.
+- Generated fields are optional. `toMap()` omits unset fields, preserves
+  original keys and serializes list items. Use an empty list for a known
+  empty collection. Omit the field for unknown data.
+- `setAttributes()` replaces the whole map and re-evaluates locally.
+  Keep unchanged fields and clear previous account data on sign-out.
+  Schema validation runs during compilation. The client does not enforce
+  the declared types on raw input maps.
+- Test missing, empty and populated collections. A missing array fails
+  `some`, `every` and `none`. An empty array passes `every` and `none`.
+  Verify the deployed SDK understands new operators before rollout.
+
+## Resolve values
 
 Prefer existing generated getters when available. Otherwise use
 `config.get<bool>('new_ui')` to distinguish a missing flag from false.
@@ -63,7 +94,7 @@ schema module imported as `auth`, read its `social_login` flag with
 The corresponding streams are `values.auth.watchSocialLogin` and
 `config.watch<bool>('auth.social_login')`. Use qualified experiment names
 such as `config.variant('auth.login_flow')`. Only explicit import namespaces
-create nested bindings. Regenerate from the root schema after changes.
+create nested parameter groups. Regenerate from the root schema after changes.
 
 Keep targeting attributes independent of the namespace. For a rule on
 `user.email`, pass `{'user': {'email': 'alex@example.com'}}`. Literal and

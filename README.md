@@ -114,12 +114,28 @@ await config.fetchAndActivate(
 
 ## Author a config
 
-The shared `schema.yaml` declares parameter types and optional defaults.
+The shared `schema.yaml` declares the inputs the app supplies (`attributes`)
+and the settings the app reads (`parameters`).
 Each environment supplies its own conditions, experiments, and values.
 Here is a complete pair of files for an export feature.
 
 ```yaml
 # schema.yaml
+attributes:
+  app.version: {type: string}
+  user:
+    type: object
+    properties:
+      id: {type: string}
+      plan: {type: string}
+  projects:
+    type: array
+    items:
+      type: object
+      properties:
+        role: {type: string}
+        tags: {type: array, items: {type: string}}
+
 parameters:
   export_limit:
     type: int
@@ -146,6 +162,11 @@ conditions:
     all:
       - {field: app.version, versionGte: "2.0.0"}
       - {experiment: export_flow, variant: treatment}
+      - field: projects
+        some:
+          all:
+            - {field: item.role, eq: owner}
+            - {field: item.tags, containsAny: [beta, preview]}
 
 values:
   export_limit:
@@ -167,37 +188,84 @@ schema default, then Dart default. Omit a key from `values` to inherit its
 default. Use `get<T>()` for nullable lookups. The scalar convenience getters
 fall back to `false`, `0`, `0.0`, or an empty string when no matching value exists.
 
-Supported types are `bool`, `int`, `double`, `string`, `object`, `array`, and
+Supported parameter types are `bool`, `int`, `double`, `string`, `object`, `array`, and
 `json`. Use `json` for a parameter that can hold either an object or an array.
 Read structured values with `getObject()` or `getArray()`.
 
+### Declare app attributes
+
+The app supplies every field, including IDs, versions, and custom data.
+Declare scalar fields as `string`, `bool`, `int`, or `double`. Use `properties`
+for an object and `items` for an array. Both can nest. A dotted declaration
+like `app.version` is shorthand for nested object properties. Use one style
+per root. Each declaration can include a `description` string and a
+`metadata` map.
+
+Omitting `attributes` allows arbitrary paths. Adding it makes the set of
+fields exhaustive, even when empty. When migrating, declare all fields
+used across environments together, including experiment IDs. Validation
+checks paths, operators and operands at compile time. Declarations stay
+out of the binary. The client accepts partial inputs at runtime.
+
+Try these edits on a fresh copy of the export example. They add two
+custom fields, validate a condition, then remove the condition and fields.
+
+```sh
+config_cli attribute custom.level int
+config_cli attribute custom.tags '{type: array, items: {type: string}}'
+config_cli condition tester '{field: custom.tags, containsAny: [beta]}'
+config_cli validate
+config_cli remove condition tester
+config_cli remove attribute custom.tags
+config_cli remove attribute custom.level
+```
+
 ### Targeting
 
-| Condition | Example |
-| --- | --- |
-| Equality | `{field: user.plan, eq: pro}` |
-| Membership | `{field: items.0.id, in: [a, b]}` |
-| Contains a substring | `{field: channel, contains: beta}` |
-| Excludes a substring | `{field: user.email, notContains: '+test'}` |
-| Prefix | `{field: locale, startsWith: 'en-'}` |
-| Suffix | `{field: user.email, endsWith: '@example.com'}` |
-| Regex match | `{field: build, matches: '^release-\d+$'}` |
-| Regex exclusion | `{field: build, notMatches: '-rc\d+$'}` |
-| Numeric comparison | `{field: score, gte: 100}` |
-| Version comparison | `{field: app.version, versionLt: "3.0.0"}` |
-| Stable 10% rollout | `{field: user.id, rollout: 10}` |
-| Experiment assignment | `{experiment: export_flow, variant: treatment}` |
-| Time window start | `{atOrAfter: "2030-01-01T00:00:00Z"}` |
-| Time window end | `{before: "2030-02-01T00:00:00Z"}` |
+Before publishing a config that uses new operators, make sure the clients
+receiving it support those operators. Older SDKs reject unknown rules.
 
-Combine rules with nested `all` and `any` lists. Dotted paths traverse maps
-and zero-based list indexes. A missing path does not match. If the root is
-absent, the client also checks for a literal dotted key.
+A field rule takes one operator. Combine rules with nonempty `all` or `any`
+lists, or wrap one rule in `not`. Dotted paths traverse maps and zero-based
+array indexes. If the root is absent, lookup also tries the literal dotted
+key. The examples below use the export schema.
+
+| Test | Operators | Example |
+| --- | --- | --- |
+| Equality, including nested objects and ordered arrays | `eq`, `neq` | `{field: user.plan, eq: pro}` |
+| Membership in a nonempty list | `in`, `notIn` | `{field: user.plan, in: [pro, team]}` |
+| Non-null value present | `exists` | `{field: user.id, exists: false}` |
+| Object key present | `hasKey` | `{field: user, hasKey: plan}` |
+| Empty string, array or object | `isEmpty` | `{field: projects, isEmpty: false}` |
+| String length, item count or key count | `length` | `{field: projects, length: {gte: 2}}` |
+| Array membership | `containsAny`, `containsAll`, `containsNone` | `{field: projects.0.tags, containsAll: [beta, preview]}` |
+| Array item predicate | `some`, `every`, `none` | `{field: projects, some: {field: item.role, eq: owner}}` |
+| Literal text | `contains`, `notContains`, `startsWith`, `endsWith` | `{field: user.plan, startsWith: pro}` |
+| Regex | `matches`, `notMatches` | `{field: user.id, matches: '^user-\d+$'}` |
+| Semantic version | `versionEq`, `versionNeq`, `versionGt`, `versionGte`, `versionLt`, `versionLte` | `{field: app.version, versionLt: "3.0.0"}` |
+| Stable percentage | `rollout` | `{field: user.id, rollout: 10}` |
+| Experiment assignment | `experiment` and `variant` | `{experiment: export_flow, variant: treatment}` |
+| Time boundary | `before`, `after`, `atOrAfter` | `{before: "2030-02-01T00:00:00Z"}` |
+| Negation | `not` | `{not: {field: user.plan, eq: free}}` |
+
+For numeric fields, use `gt`, `gte`, `lt`, `lte`, or an inclusive range
+such as `{field: custom.level, between: [5, 10]}` after declaring
+`custom.level`. For `length`, compare against a nonnegative integer with
+`eq`, `neq`, `gt`, `gte`, `lt`, or `lte`.
+
+Inside `some`, `every`, or `none`, `item` refers to one element. In the export
+example the user must own a project that itself has a beta or preview tag.
+For scalar elements, test `item` directly. On an empty array, `some` fails
+and both `every` and `none` pass. All three fail on a missing array.
+
+Missing values fail field comparisons, including `neq` and `notIn`.
+Use `exists: false` to match missing or null values. A wrapping `not` inverts
+the entire result, so the negation example also matches a missing plan.
 
 All six string operators are case-sensitive. Missing or non-string fields
-fail even the negative checks. The first four use literal text. `matches`
-and `notMatches` use Dart's `RegExp.hasMatch`, which searches anywhere in the
-string. Anchor a pattern with `^` and `$` for a whole-string match. Use YAML
+fail even the negative checks. Literal operators treat punctuation as text.
+`matches` and `notMatches` use Dart's `RegExp.hasMatch`, which searches
+anywhere in the string. Anchor a pattern with `^` and `$` for a whole-string match. Use YAML
 single quotes to preserve backslashes. Invalid patterns fail compilation.
 
 Use a stable, nonempty string ID for rollouts and experiments. Reuse an
@@ -211,8 +279,8 @@ the boundary and notifies subscribers without fetching again.
 
 ### Maintain multiple environments
 
-After saving both YAML examples above, create a staging environment, edit it, and compile
-it independently. Use `--schema` to select a different schema file.
+After saving the export example, create a staging environment, edit it,
+and compile it independently. Use `--schema` to select a different schema file.
 
 ```sh
 config_cli init --env staging.yaml
@@ -223,14 +291,34 @@ config_cli compile --env values.yaml --out production.bin
 config_cli --help
 ```
 
-## Generate getters and subscribe to changes
+## Generate typed attributes, getters and streams
 
 ```sh
 config_cli generate --schema schema.yaml --out config_values.dart
 ```
 
-Import `config_values.dart` beside your app code. The generated wrapper
-uses the same client as dynamic lookups. Regenerate it after schema changes.
+Import `config_values.dart` and the client package. Regenerate after schema
+changes. With an `attributes` section, the same file includes `ConfigAttributes`
+and classes for nested objects. The export schema above generates these types.
+
+```dart
+const attributes = ConfigAttributes(
+  app: ConfigAttributesApp(version: '2.1.0'),
+  user: ConfigAttributesUser(id: 'user-42', plan: 'pro'),
+  projects: [
+    ConfigAttributesProjectsItem(role: 'owner', tags: ['beta']),
+  ],
+);
+
+final config = RemoteConfig(attributes: attributes.toMap());
+```
+
+All fields are optional. `toMap()` omits unset fields, preserves the original
+keys and converts nested objects and lists. To change the inputs, call
+`config.setAttributes(nextAttributes.toMap())` with the full next state.
+The [Flutter demo](apps/example/lib/demo/screen.dart) does this on user changes.
+
+Read values and subscribe using the same client.
 
 ```dart
 final values = ConfigValues(config);
@@ -261,6 +349,9 @@ imports:
 
 ```yaml
 # config/auth/schema.yaml
+attributes:
+  user.email: {type: string}
+
 parameters:
   social_login: {type: bool, default: false}
 ```
@@ -327,7 +418,8 @@ final updates = values.auth.watchSocialLogin;
 - Environment modules can declare conditions, experiments and values.
   A short `when` or `experiment` name resolves in the current namespace
   first, then at the root. Use a qualified name for another namespace.
-  Attribute paths such as `user.email` stay unchanged.
+  Attribute declarations are global across modules. Declare `user.email`
+  once and use that path even inside `auth`.
 - The CLI edits existing entries in their declaring file. New entries
   go in the root by default. Use `--module` with an already imported
   file, relative to the schema or environment entry point.
@@ -392,7 +484,7 @@ hide values. Keep secrets and authorization decisions out of client config.
 
 ## Run the Flutter example
 
-From the repository root, rebuild the bundled assets and generated getters,
+From the repository root, rebuild the bundled assets and generated bindings,
 then start the [example app](apps/example) in Chrome.
 
 ```sh
