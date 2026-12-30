@@ -1,0 +1,1 @@
+Always use the latest stable major and minor version for hosted Dart and Flutter dependencies, including dev dependencies. Check pub.dev and set the constraint to `^X.Y.0`, with the patch component set to zero.

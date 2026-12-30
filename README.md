@@ -10,7 +10,7 @@ or bundle it with your app. You control publishing, fetching, and activation.
 
 ## Try it locally
 
-Use Dart 3.9 or newer (below 4.0). Run these commands from the repository root.
+Use Dart 3.11 or newer (below 4.0) for the workspace. Run these commands from the repository root.
 The shell function is shorthand for the workspace CLI.
 
 ```sh
