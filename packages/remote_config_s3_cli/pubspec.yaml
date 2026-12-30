@@ -1,4 +1,6 @@
 name: remote_config_s3_cli
+description: Create and validate YAML remote configs, compile signed binaries and generate typed Dart accessors for remote_config_s3.
+repository: https://github.com/melvspace/remote-config-s3/tree/main/packages/remote_config_s3_cli
 version: 0.1.0
 resolution: workspace
 environment:

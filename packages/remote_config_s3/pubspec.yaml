@@ -1,4 +1,6 @@
 name: remote_config_s3
+description: Fetch, verify and evaluate remote config binaries in Dart and Flutter with local targeting, experiments and reactive values.
+repository: https://github.com/melvspace/remote-config-s3/tree/main/packages/remote_config_s3
 version: 0.1.0
 resolution: workspace
 environment:
