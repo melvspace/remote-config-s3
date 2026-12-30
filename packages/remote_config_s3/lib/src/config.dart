@@ -65,7 +65,12 @@ Uint8List compileConfig({
   for (final entry in parameters.entries) {
     final key = entry.key;
     final declaration = mapping(entry.value, key);
-    checkFields(declaration, {'type', 'default', 'metadata'});
+    checkFields(declaration, {'type', 'default', 'metadata', 'deprecated'});
+
+    if (declaration.containsKey('deprecated') &&
+        declaration['deprecated'] is! bool) {
+      throw FormatException('Expected a boolean for $key.deprecated');
+    }
 
     if (declaration.containsKey('metadata')) {
       mapping(declaration['metadata'], '$key.metadata');

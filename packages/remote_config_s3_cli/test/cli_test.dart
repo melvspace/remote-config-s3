@@ -386,6 +386,44 @@ values:
     expect(code, contains('List<Object?>? get myItems'));
   });
 
+  test('deprecated keys remain in client payloads after schema edits', () {
+    schema.writeAsStringSync('''
+imports: [{path: legacy.yaml, namespace: legacy}]
+parameters:
+  old_flag: {type: bool, deprecated: true}
+  current: {type: bool, deprecated: false}
+''');
+    yaml('legacy.yaml', '''
+parameters:
+  limit: {type: int, default: 1, deprecated: true}
+''');
+    values.writeAsStringSync('values: {old_flag: {base: true}}');
+
+    cli(['define', 'legacy.limit', 'int', '2']);
+    cli(['generate']);
+    final code = output.readAsStringSync();
+    expect(code, isNot(contains('oldFlag')));
+    expect(code, isNot(contains('watchOldFlag')));
+    expect(code, isNot(contains('ConfigValuesLegacy')));
+    expect(code, contains('bool? get current'));
+    expect(code, contains('Stream<bool?> get watchCurrent'));
+
+    cli(['compile']);
+    final snapshot = ConfigSnapshot.decode(output.readAsBytesSync());
+    expect(snapshot.evaluate()['old_flag'], isTrue);
+    expect(snapshot.evaluate()['legacy.limit'], 2);
+  });
+
+  test('deprecated requires a boolean when present', () {
+    for (final flag in ['null', '"true"', '1']) {
+      schema.writeAsStringSync(
+        'parameters: {old: {type: bool, deprecated: $flag}}',
+      );
+
+      expect(() => cli(['generate']), throwsFormatException);
+    }
+  });
+
   test('concurrent commands retain both edits', () async {
     final library = await Isolate.resolvePackageUri(
       Uri.parse('package:remote_config_s3_cli/remote_config_s3_cli.dart'),

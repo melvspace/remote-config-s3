@@ -39,6 +39,10 @@ String generate(Object? schema, {Map<String, String> namespaces = const {}}) {
   final children = <String, Set<String>>{};
 
   for (final key in parameters.keys.cast<String>()) {
+    if (parameters[key]['deprecated'] == true) {
+      continue;
+    }
+
     final prefix = namespaces[key] ?? '';
     var parent = '';
 
@@ -66,6 +70,16 @@ String generate(Object? schema, {Map<String, String> namespaces = const {}}) {
 
     if (!classes.add(typeName)) {
       throw FormatException('Conflicting generated class for $prefix');
+    }
+
+    if (keys.isEmpty && !children.containsKey(prefix)) {
+      result.writeln('''
+
+final class $typeName {
+  const $typeName(RemoteConfig config);
+}''');
+
+      continue;
     }
 
     result.writeln('''

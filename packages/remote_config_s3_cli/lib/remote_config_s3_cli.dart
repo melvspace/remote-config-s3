@@ -320,7 +320,9 @@ void _execute(
       final (spec, key) = edit('parameters', name);
       final previous = spec.data['parameters'][key];
 
-      if (previous is Map && previous.containsKey('metadata')) {
+      if (previous is Map &&
+          (previous.containsKey('metadata') ||
+              previous.containsKey('deprecated'))) {
         spec.editor.update(['parameters', key, 'type'], type);
 
         if (rest.isNotEmpty) {
